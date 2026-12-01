@@ -46,7 +46,7 @@ const getBuyerWishlist = async (buyerId, { page = 1, limit = 10 }) => {
             .populate({
                 path: 'websiteId',
                 match: { status: 'ACTIVE', isVerified: true },
-                select: '-adminReviewNotes -__v'
+                select: '-adminReviewNotes -__v -sellerId -isVerified -status -verifiedAt -createdAt -updatedAt ' 
             })
             .sort({ createdAt: -1 })
             .skip(skip)

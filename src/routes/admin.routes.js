@@ -23,7 +23,8 @@ const {
     getAdminPortfolioDetails,
     createPortfolio,
     modifyPortfolio,
-    removePortfolio
+    removePortfolio,
+    updatePortfolioStatus
 } = require('../controllers/portfolio.controller');
 
 const {
@@ -94,7 +95,8 @@ const {
 const {
     createPortfolioSchema,
     updatePortfolioSchema,
-    portfolioIdentifierParamSchema
+    portfolioIdentifierParamSchema,
+    togglePortfolioStatusSchema
 } = require('../validations/portfolio.validation');
 
 // Cookie-based & Public Auth Routes (verifyJWT ke upar)
@@ -134,6 +136,11 @@ router.get('/portfolio/:identifier', validate(portfolioIdentifierParamSchema), g
 router.post('/portfolio', upload.single('thumbnail'), validate(createPortfolioSchema), createPortfolio);
 router.patch('/portfolio/:identifier', upload.single('thumbnail'), validate(updatePortfolioSchema), modifyPortfolio);
 router.delete('/portfolio/:identifier', validate(portfolioIdentifierParamSchema), removePortfolio);
+router.patch(
+    '/portfolio/:identifier/status',
+    validate(togglePortfolioStatusSchema),
+    updatePortfolioStatus
+);
 
 // Admin Website Listing & Verification Section
 router.get('/websites', validate(adminListWebsitesQuerySchema), getAllWebsitesForAdmin);
@@ -157,4 +164,4 @@ router.get('/press-releases', getAllPressReleasesAdmin);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePressReleaseAdmin);
 router.patch('/press-releases/:slug/status', validate(reviewPressReleaseStatusSchema), reviewPressReleaseStatus);
 
-module.exports = router;    
+module.exports = router;   
