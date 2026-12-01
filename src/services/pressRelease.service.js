@@ -332,7 +332,7 @@ const getPublicPressReleasesList = async (query = {}) => {
             .sort(sortOption)
             .skip(skip)
             .limit(limit)
-            .select('-adminReviewNotes -isDeleted -deletedAt -__v'),
+            .select('-adminReviewNotes -isDeleted -deletedAt -__v -isVerified -status -verifiedAt -createdAt -updatedAt -sellerId'),
         PressRelease.countDocuments(filter)
     ]);
 

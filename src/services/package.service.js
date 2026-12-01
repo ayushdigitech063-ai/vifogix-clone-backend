@@ -186,7 +186,7 @@ const getPublicPackagesList = async () => {
         isDeleted: { $ne: true }
     })
         .sort({ displayOrder: 1, createdAt: -1 })
-        .select('-activities.unitAddonPrice -adminReviewNotes -isDeleted -__v -createdAt -updatedAt')
+        .select('-activities.unitAddonPrice -adminReviewNotes -isDeleted -__v -createdAt -updatedAt -createdBy -creatorRole -status -isVerified -verifiedAt -isActive')
         .lean();
 };
 
@@ -199,7 +199,7 @@ const getPublicPackageDetailsBySlug = async (identifier) => {
         isActive: true,
         isDeleted: { $ne: true }
     })
-        .select('-activities.unitAddonPrice -adminReviewNotes -isDeleted -__v')
+        .select('-activities.unitAddonPrice -adminReviewNotes -isDeleted -__v -createdBy -creatorRole -status -isVerified -verifiedAt -isActive -createdAt -updatedAt')
         .lean();
 
     if (!pkg) {
@@ -477,6 +477,21 @@ const reviewPackageBySlug = async (identifier, { status, adminReviewNotes }) => 
     return pkg;
 };
 
+const toggleProjectStatus = async (identifier, isActive) => {
+    const query = buildIdentifierQuery(identifier);
+    const updatedProject = await Portfolio.findOneAndUpdate(
+        query,
+        { $set: { isActive } },
+        { new: true, runValidators: true }
+    ).select('-__v');
+
+    if (!updatedProject) {
+        throw ApiError(404, 'Portfolio project not found');
+    }
+
+    return updatedProject;
+};
+
 module.exports = {
     createNewPackage,
     getAllManagedPackagesList,
@@ -487,5 +502,6 @@ module.exports = {
     updatePackageBySlug,    
     deletePackageBySlug,
     updatePackageStatusBySlug,
-    reviewPackageBySlug
+    reviewPackageBySlug,
+    toggleProjectStatus
 };

@@ -1,5 +1,6 @@
 const Portfolio = require('../models/portfolio.model');
 const ApiError = require('../utils/ApiError');
+const { DEFAULT_PORTFOLIO_CATEGORY } = require('../constants/portfolioCategories');
 const {
     uploadOnCloudinary,
     deleteFromCloudinary,
@@ -41,42 +42,80 @@ const buildIdentifierQuery = (identifier) => {
     return isObjectId ? { _id: identifier } : { slug: identifier.toLowerCase() };
 };
 
+// Helper: Public response normalize karne ke liye
+const formatPublicPortfolio = (project) => {
+    const displayDomain = project.domainUrl
+        ? project.domainUrl.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '')
+        : '';
+
+    return {
+        _id: project._id,
+        title: project.title,
+        slug: project.slug,
+        domainUrl: project.domainUrl,
+        displayDomain,
+        category: project.category || DEFAULT_PORTFOLIO_CATEGORY,
+        subCategory: project.subCategory ?? null,
+        thumbnail: project.thumbnail,
+        description: project.description,
+        inhouse: {
+            DA: project.inhouse?.DA ?? null,
+            PA: project.inhouse?.PA ?? null,
+            SS: project.inhouse?.SS ?? null
+        },
+        order: project.order ?? 0
+    };
+};
+
 // ============================================================================
 // PUBLIC SERVICE FUNCTIONS
 // ============================================================================
 
-const getAllActiveProjects = async (category) => {
+const getAllActiveProjects = async (category, subCategory) => {
     const filter = { isActive: true };
     if (category && category !== 'All') {
         filter.category = category;
     }
-    return await Portfolio.find(filter)
-        .select('-__v')
-        .sort({ order: 1, createdAt: -1 });
+    if (subCategory && subCategory !== 'All') {
+        filter.subCategory = subCategory;
+    }
+
+    const projects = await Portfolio.find(filter)
+        .select('-isActive -isVerified -createdAt -updatedAt -__v')
+        .sort({ order: 1, createdAt: -1 })
+        .lean();
+
+    return projects.map(formatPublicPortfolio);
 };
 
 const getPublicProjectBySlug = async (slug) => {
     const project = await Portfolio.findOne({
         slug: slug.toLowerCase(),
         isActive: true
-    }).select('-__v');
+    })
+        .select('-isActive -isVerified -createdAt -updatedAt -__v')
+        .lean();
 
     if (!project) {
         throw ApiError(404, 'Portfolio project not found');
     }
 
-    return project;
+    return formatPublicPortfolio(project);
 };
 
 // ============================================================================
 // ADMIN SERVICE FUNCTIONS
 // ============================================================================
 
-const getAllProjectsForAdmin = async (category) => {
+const getAllProjectsForAdmin = async (category, subCategory) => {
     const filter = {};
     if (category && category !== 'All') {
         filter.category = category;
     }
+    if (subCategory && subCategory !== 'All') {
+        filter.subCategory = subCategory;
+    }
+
     return await Portfolio.find(filter)
         .select('-__v')
         .sort({ order: 1, createdAt: -1 });
@@ -94,24 +133,18 @@ const getAdminProjectByIdentifier = async (identifier) => {
 };
 
 const addProject = async (data, localFilePath) => {
-    if (!localFilePath) {
-        throw ApiError(400, 'Thumbnail image file is strictly required');
+    const imageSource = localFilePath || data.thumbnail;
+
+    if (!imageSource) {
+        throw ApiError(400, 'Thumbnail image file or valid image URL is strictly required');
     }
 
     const slug = await generateUniquePortfolioSlug(data.title);
 
-    const thumbnailUrl = await uploadOnCloudinary(localFilePath);
+    const thumbnailUrl = await uploadOnCloudinary(imageSource);
     if (!thumbnailUrl) {
-        throw ApiError(500, 'Failed to upload image to Cloudinary');
+        throw ApiError(400, 'Failed to process or upload image to Cloudinary');
     }
-
-    const defaultLighthouse = {
-        overall: 95,
-        performance: 95,
-        accessibility: 95,
-        bestPractices: 95,
-        seo: 95
-    };
 
     const normalizedUrl = /^https?:\/\//i.test(data.domainUrl)
         ? data.domainUrl
@@ -122,13 +155,16 @@ const addProject = async (data, localFilePath) => {
             title: data.title,
             slug,
             domainUrl: normalizedUrl,
-            category: data.category,
+            category: data.category || DEFAULT_PORTFOLIO_CATEGORY,
+            subCategory: data.subCategory ?? null,
             thumbnail: thumbnailUrl,
             description: data.description,
-            lighthouse: data.lighthouse ? { ...defaultLighthouse, ...data.lighthouse } : defaultLighthouse,
-            technologies: data.technologies || [],
+            inhouse: {
+                DA: data.inhouse?.DA ?? null,
+                PA: data.inhouse?.PA ?? null,
+                SS: data.inhouse?.SS ?? null
+            },
             isVerified: data.isVerified ?? true,
-            coreWebVitalsPassed: data.coreWebVitalsPassed ?? true,
             order: data.order ?? 0,
             isActive: data.isActive ?? true
         });
@@ -151,7 +187,6 @@ const updateProjectByIdentifier = async (identifier, updateData, localFilePath) 
 
     const payload = { ...updateData };
 
-    // Agar title change hua hai toh naya unique slug generate karein
     if (payload.title && payload.title !== existingProject.title) {
         payload.slug = await generateUniquePortfolioSlug(payload.title, existingProject._id);
     }
@@ -160,18 +195,24 @@ const updateProjectByIdentifier = async (identifier, updateData, localFilePath) 
         payload.domainUrl = `https://${payload.domainUrl}`;
     }
 
-    if (payload.lighthouse) {
-        payload.lighthouse = {
-            ...existingProject.lighthouse.toObject(),
-            ...payload.lighthouse
+    if (payload.inhouse) {
+        const currentInhouse = existingProject.inhouse?.toObject
+            ? existingProject.inhouse.toObject()
+            : existingProject.inhouse || { DA: null, PA: null, SS: null };
+
+        payload.inhouse = {
+            ...currentInhouse,
+            ...payload.inhouse
         };
     }
 
     let newThumbnailUrl = null;
-    if (localFilePath) {
-        newThumbnailUrl = await uploadOnCloudinary(localFilePath);
+    const newImageSource = localFilePath || payload.thumbnail;
+
+    if (newImageSource) {
+        newThumbnailUrl = await uploadOnCloudinary(newImageSource);
         if (!newThumbnailUrl) {
-            throw ApiError(500, 'Failed to upload new image to Cloudinary');
+            throw ApiError(400, 'Failed to process or upload new image to Cloudinary');
         }
         payload.thumbnail = newThumbnailUrl;
     }
@@ -194,6 +235,21 @@ const updateProjectByIdentifier = async (identifier, updateData, localFilePath) 
         }
         throw error;
     }
+};
+
+const toggleProjectStatus = async (identifier, isActive) => {
+    const query = buildIdentifierQuery(identifier);
+    const updatedProject = await Portfolio.findOneAndUpdate(
+        query,
+        { $set: { isActive } },
+        { new: true, runValidators: true }
+    ).select('-__v');
+
+    if (!updatedProject) {
+        throw ApiError(404, 'Portfolio project not found');
+    }
+
+    return updatedProject;
 };
 
 const deleteProjectByIdentifier = async (identifier) => {
@@ -219,5 +275,6 @@ module.exports = {
     getAdminProjectByIdentifier,
     addProject,
     updateProjectByIdentifier,
+    toggleProjectStatus,
     deleteProjectByIdentifier
 };

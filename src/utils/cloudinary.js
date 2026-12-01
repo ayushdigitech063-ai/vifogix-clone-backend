@@ -8,16 +8,16 @@ cloudinary.config({
 });
 
 const removeLocalFile = (localFilePath) => {
-    if (localFilePath && fs.existsSync(localFilePath)) {
+    if (localFilePath && !/^https?:\/\//i.test(localFilePath) && fs.existsSync(localFilePath)) {
         fs.unlinkSync(localFilePath);
     }
 };
 
-const uploadOnCloudinary = async (localFilePath, folder = 'marketplace_portfolio') => {
+const uploadOnCloudinary = async (fileSource, folder = 'marketplace_portfolio') => {
     try {
-        if (!localFilePath) return null;
+        if (!fileSource) return null;
 
-        const response = await cloudinary.uploader.upload(localFilePath, {
+        const response = await cloudinary.uploader.upload(fileSource, {
             resource_type: 'image',
             folder,
             transformation: [
@@ -26,10 +26,10 @@ const uploadOnCloudinary = async (localFilePath, folder = 'marketplace_portfolio
             ]
         });
 
-        removeLocalFile(localFilePath);
+        removeLocalFile(fileSource);
         return response.secure_url;
     } catch (error) {
-        removeLocalFile(localFilePath);
+        removeLocalFile(fileSource);
         console.error('Cloudinary upload error:', error.message);
         return null;
     }
@@ -39,7 +39,6 @@ const deleteFromCloudinary = async (fileUrl) => {
     try {
         if (!fileUrl || !fileUrl.includes('cloudinary.com')) return null;
 
-        // URL se '/upload/' ke baad ka version aur extension hata kar exact public_id nikalein
         const urlParts = fileUrl.split('/upload/');
         if (urlParts.length < 2) return null;
 

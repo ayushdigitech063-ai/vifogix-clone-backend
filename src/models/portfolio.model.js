@@ -1,4 +1,8 @@
 const mongoose = require('mongoose');
+const {
+    DEFAULT_PORTFOLIO_CATEGORY,
+    VALID_PORTFOLIO_CATEGORIES
+} = require('../constants/portfolioCategories');
 
 const portfolioSchema = new mongoose.Schema(
     {
@@ -21,8 +25,16 @@ const portfolioSchema = new mongoose.Schema(
         },
         category: {
             type: String,
-            required: true,
-            trim: true
+            enum: VALID_PORTFOLIO_CATEGORIES,
+            default: DEFAULT_PORTFOLIO_CATEGORY,
+            trim: true,
+            index: true
+        },
+        subCategory: {
+            type: String,
+            default: null,
+            trim: true,
+            index: true
         },
         thumbnail: {
             type: String,
@@ -33,21 +45,12 @@ const portfolioSchema = new mongoose.Schema(
             required: true,
             trim: true
         },
-        lighthouse: {
-            overall: { type: Number, default: 95, min: 0, max: 100 },
-            performance: { type: Number, default: 95, min: 0, max: 100 },
-            accessibility: { type: Number, default: 95, min: 0, max: 100 },
-            bestPractices: { type: Number, default: 95, min: 0, max: 100 },
-            seo: { type: Number, default: 95, min: 0, max: 100 }
+        inhouse: {
+            DA: { type: Number, default: null, min: 0, max: 100 },
+            PA: { type: Number, default: null, min: 0, max: 100 },
+            SS: { type: Number, default: null, min: 0, max: 100 }
         },
-        technologies: [
-            { type: String, trim: true }
-        ],
         isVerified: {
-            type: Boolean,
-            default: true
-        },
-        coreWebVitalsPassed: {
             type: Boolean,
             default: true
         },

@@ -72,21 +72,21 @@ const websiteSchema = new mongoose.Schema(
         semrushTraffic: { type: String, default: null }, // e.g., "120.8M"
         ahrefsTraffic: { type: String, default: null },  // e.g., "75.9M"
 
-        // NEW: Backlinks Column ("266.8M/55.9M Followed/No Followed")
+        
         followedBacklinks: { type: String, default: null },   // e.g., "266.8M"
         noFollowedBacklinks: { type: String, default: null }, // e.g., "55.9M"
 
-        // Domain Info ("Age: 32Y 2M" | "Added: 2Y 3M" createdAt se aayega)
+       
         domainAge: { type: String, default: null },
 
-        // NEW: "No. of Deal" Column ("250+")
+   
         totalDeals: {
             type: Number,
             default: 0,
             min: 0
         },
 
-        // --- Commercial Details ---
+   
         price: {
             type: Number,
             required: true,
@@ -121,7 +121,7 @@ const websiteSchema = new mongoose.Schema(
             trim: true
         },
 
-        // --- Verification Status (Admin dwara verify hoga) ---
+      
         isVerified: {
             type: Boolean,
             default: false,
@@ -145,10 +145,10 @@ const websiteSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-// 1. Compound Index: Ek hi seller same domain ko 2 baar add na kar sake
+
 websiteSchema.index({ sellerId: 1, domain: 1 }, { unique: true });
 
-// 2. Marketplace Public Listing Index: Active websites filter & sort fast karne ke liye
+
 websiteSchema.index({ status: 1, category: 1,subCategories: 1, price: 1 });
 
 module.exports = mongoose.model('Website', websiteSchema);

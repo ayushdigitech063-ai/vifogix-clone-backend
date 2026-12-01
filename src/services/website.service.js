@@ -337,7 +337,7 @@ const getPublicMarketplaceList = async ({ page = 1, limit = 10, category, subCat
 
     const [websites, total] = await Promise.all([
         Website.find(filter)
-            .select('-adminReviewNotes -__v')
+            .select('-sellerId -isVerified -status -verifiedAt -adminReviewNotes -createdAt -updatedAt -__v')   
             .sort({ totalDeals: -1, ahrefsDR: -1, createdAt: -1 })
             .skip(skip)
             .limit(limit)
@@ -460,7 +460,7 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         status: 'ACTIVE',
         isVerified: true
     })
-        .select('-adminReviewNotes -__v')
+        .select('-adminReviewNotes -__v -isVerified -status -verifiedAt -createdAt -updatedAt')
         .populate('sellerId', 'name status isDeleted')
         .lean();
 

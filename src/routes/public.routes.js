@@ -16,6 +16,7 @@ const {
 } = require('../controllers/seller/pressRelease.controller');
 
 const {
+    getPortfolioCategories,
     getPublicPortfolioList,
     getPublicPortfolioDetails
 } = require('../controllers/portfolio.controller')
@@ -51,6 +52,7 @@ router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePublic
 
 
 //portfolia 
+router.get('/portfolio/categories', getPortfolioCategories);
 router.get('/portfolio', getPublicPortfolioList);
 router.get('/portfolio/:slug', validate(portfolioSlugParamSchema), getPublicPortfolioDetails);
 
