@@ -1,5 +1,4 @@
 const { z } = require('zod');
-const { WEBSITE_CATEGORIES, VALID_CATEGORY_NAMES } = require('../constants/category.constant');
 
 // Helper: Domain Sanitizer & Validator (XSS, IP, Port, Protocol & www removal)
 const sanitizeAndValidateDomain = (rawDomain) => {
@@ -34,39 +33,6 @@ const sanitizeAndValidateDomain = (rawDomain) => {
     return cleanDomain;
 };
 
-// Helper: Validate that selected subCategories strictly belong to the selected main category
-const validateCategoryAndSubCategories = (data, ctx) => {
-    if (!data.category) return;
-
-    const allowedSubs = WEBSITE_CATEGORIES[data.category];
-    if (!allowedSubs) {
-        ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['category'],
-            message: `Invalid category. Allowed categories: ${VALID_CATEGORY_NAMES.join(', ')}`
-        });
-        return;
-    }
-
-    if (!data.subCategories || data.subCategories.length === 0) {
-        ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['subCategories'],
-            message: 'Please select at least 1 subcategory'
-        });
-        return;
-    }
-
-    const invalidSubs = data.subCategories.filter((sub) => !allowedSubs.includes(sub));
-    if (invalidSubs.length > 0) {
-        ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['subCategories'],
-            message: `Invalid subcategories for '${data.category}': ${invalidSubs.join(', ')}`
-        });
-    }
-};
-
 // Reusable Helper: Empty string "" ko automatically null me convert karne ke liye
 const optionalNullableString = z
     .string()
@@ -97,124 +63,145 @@ const domainFieldSchema = z
     })
     .transform((val) => sanitizeAndValidateDomain(val));
 
-// 1. Add Single Website Schema
+// 1. Add Single Website Schema (Supports both Dropdown & Custom Category/SubCategory)
 const addWebsiteSchema = z.object({
-    body: z
-        .object({
-            domain: domainFieldSchema,
-            category: z.enum(VALID_CATEGORY_NAMES, {
-                error: 'Please select a valid category',
+    body: z.object({
+        domain: domainFieldSchema,
+        isCustomCategory: z.boolean().optional().default(false),
+        category: z
+            .string({
+                error: 'Category is required',
                 required_error: 'Category is required'
-            }),
-            subCategories: z
-                .array(z.string().trim().min(1), {
+            })
+            .trim()
+            .min(2, 'Category must be at least 2 characters long')
+            .max(80, 'Category cannot exceed 80 characters'),
+        subCategories: z
+            .array(
+                z
+                    .string()
+                    .trim()
+                    .min(2, 'Subcategory must be at least 2 characters long')
+                    .max(80, 'Subcategory cannot exceed 80 characters'),
+                {
                     error: 'Subcategories must be a list of strings',
                     required_error: 'At least 1 subcategory is required'
-                })
-                .min(1, 'Please select at least 1 subcategory')
-                .transform((arr) => [...new Set(arr)]),
-            country: z
-                .string({ error: 'Country is required', required_error: 'Country is required' })
-                .trim()
-                .min(2, 'Country name must be at least 2 characters long'),
-            // NEW: UI "+4 Others" country count
-            otherCountriesCount: z.coerce
-                .number({ error: 'Other countries count must be a number' })
-                .int()
-                .min(0, 'Other countries count cannot be negative')
-                .optional()
-                .default(0),
-            language: z
-                .string()
-                .trim()
-                .optional()
-                .transform((val) => (val && val.length > 0 ? val : 'English')),
+                }
+            )
+            .min(1, 'Please select or enter at least 1 subcategory')
+            .transform((arr) => {
+                const seen = new Set();
+                const unique = [];
+                for (const item of arr) {
+                    const key = item.toLowerCase();
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        unique.push(item);
+                    }
+                }
+                return unique;
+            }),
+        country: z
+            .string({ error: 'Country is required', required_error: 'Country is required' })
+            .trim()
+            .min(2, 'Country name must be at least 2 characters long'),
+        // UI "+4 Others" country count
+        otherCountriesCount: z.coerce
+            .number({ error: 'Other countries count must be a number' })
+            .int()
+            .min(0, 'Other countries count cannot be negative')
+            .optional()
+            .default(0),
+        language: z
+            .string()
+            .trim()
+            .optional()
+            .transform((val) => (val && val.length > 0 ? val : 'English')),
 
-            // Commercial Details
-            price: z.coerce
-                .number({
-                    error: 'Price must be a valid number',
-                    required_error: 'Price is required',
-                    invalid_type_error: 'Price must be a valid number'
-                })
-                .min(5, 'Price must be at least $5')
-                .max(20000, 'Price cannot exceed $20,000'),
-            contentWritingPrice: z.coerce
-                .number({ error: 'Content writing price must be a number', invalid_type_error: 'Content writing price must be a number' })
-                .nonnegative('Content writing price cannot be negative')
-                .optional()
-                .default(0),
-            turnaroundDays: z.coerce
-                .number({ error: 'Turnaround days must be a number', invalid_type_error: 'Turnaround days must be a number' })
-                .int('Turnaround days must be a whole number')
-                .min(1, 'Turnaround days must be at least 1 day')
-                .max(30, 'Turnaround days cannot exceed 30 days')
-                .optional()
-                .default(3),
-            maxLinksAllowed: z.coerce
-                .number()
-                .int()
-                .min(1, 'Minimum 1 link must be allowed')
-                .max(5, 'Maximum 5 links are allowed')
-                .optional()
-                .default(2),
-            linkType: z
-                .enum(['DoFollow', 'NoFollow'], {
-                    error: 'Link type must be either DoFollow or NoFollow',
-                    errorMap: () => ({ message: 'Link type must be either DoFollow or NoFollow' })
-                })
-                .optional()
-                .default('DoFollow'),
-            samplePostUrl: z
-                .string()
-                .trim()
-                .url('Sample post URL must be a valid URL')
-                .optional()
-                .nullable()
-                .or(z.literal(''))
-                .transform((val) => (val === '' ? null : val ?? null)),
+        // Commercial Details
+        price: z.coerce
+            .number({
+                error: 'Price must be a valid number',
+                required_error: 'Price is required',
+                invalid_type_error: 'Price must be a valid number'
+            })
+            .min(5, 'Price must be at least $5')
+            .max(20000, 'Price cannot exceed $20,000'),
+        contentWritingPrice: z.coerce
+            .number({ error: 'Content writing price must be a number', invalid_type_error: 'Content writing price must be a number' })
+            .nonnegative('Content writing price cannot be negative')
+            .optional()
+            .default(0),
+        turnaroundDays: z.coerce
+            .number({ error: 'Turnaround days must be a number', invalid_type_error: 'Turnaround days must be a number' })
+            .int('Turnaround days must be a whole number')
+            .min(1, 'Turnaround days must be at least 1 day')
+            .max(30, 'Turnaround days cannot exceed 30 days')
+            .optional()
+            .default(3),
+        maxLinksAllowed: z.coerce
+            .number()
+            .int()
+            .min(1, 'Minimum 1 link must be allowed')
+            .max(5, 'Maximum 5 links are allowed')
+            .optional()
+            .default(2),
+        linkType: z
+            .enum(['DoFollow', 'NoFollow'], {
+                error: 'Link type must be either DoFollow or NoFollow',
+                errorMap: () => ({ message: 'Link type must be either DoFollow or NoFollow' })
+            })
+            .optional()
+            .default('DoFollow'),
+        samplePostUrl: z
+            .string()
+            .trim()
+            .url('Sample post URL must be a valid URL')
+            .optional()
+            .nullable()
+            .or(z.literal(''))
+            .transform((val) => (val === '' ? null : val ?? null)),
 
-            // SEO Authority Scores (DR | DA | AS)
-            mozDA: z
-                .number({ error: 'Moz DA must be a number' })
-                .int('Moz DA must be an integer')
-                .min(0, 'Moz DA cannot be less than 0')
-                .max(100, 'Moz DA cannot exceed 100')
-                .optional()
-                .nullable()
-                .default(null),
-            ahrefsDR: z
-                .number({ error: 'Ahrefs DR must be a number' })
-                .int('Ahrefs DR must be an integer')
-                .min(0, 'Ahrefs DR cannot be less than 0')
-                .max(100, 'Ahrefs DR cannot exceed 100')
-                .optional()
-                .nullable()
-                .default(null),
-            semrushAS: z
-                .number({ error: 'Semrush AS must be a number' })
-                .int('Semrush AS must be an integer')
-                .min(0, 'Semrush AS cannot be less than 0')
-                .max(100, 'Semrush AS cannot exceed 100')
-                .optional()
-                .nullable()
-                .default(null),
+        // SEO Authority Scores (DR | DA | AS)
+        mozDA: z
+            .number({ error: 'Moz DA must be a number' })
+            .int('Moz DA must be an integer')
+            .min(0, 'Moz DA cannot be less than 0')
+            .max(100, 'Moz DA cannot exceed 100')
+            .optional()
+            .nullable()
+            .default(null),
+        ahrefsDR: z
+            .number({ error: 'Ahrefs DR must be a number' })
+            .int('Ahrefs DR must be an integer')
+            .min(0, 'Ahrefs DR cannot be less than 0')
+            .max(100, 'Ahrefs DR cannot exceed 100')
+            .optional()
+            .nullable()
+            .default(null),
+        semrushAS: z
+            .number({ error: 'Semrush AS must be a number' })
+            .int('Semrush AS must be an integer')
+            .min(0, 'Semrush AS cannot be less than 0')
+            .max(100, 'Semrush AS cannot exceed 100')
+            .optional()
+            .nullable()
+            .default(null),
 
-            // Traffic, Backlinks, Domain Age & Deals (Marketplace Table UI Fields)
-            monthlyTraffic: optionalNullableString.default(null),
-            semrushTraffic: optionalNullableString.default(null),
-            ahrefsTraffic: optionalNullableString.default(null),
-            followedBacklinks: optionalNullableString.default(null),
-            noFollowedBacklinks: optionalNullableString.default(null),
-            domainAge: optionalNullableString.default(null),
-            totalDeals: z.coerce
-                .number()
-                .int()
-                .min(0, 'Total deals cannot be negative')
-                .optional()
-                .default(0)
-        })
-        .superRefine(validateCategoryAndSubCategories)
+        // Traffic, Backlinks, Domain Age & Deals (Marketplace Table UI Fields)
+        monthlyTraffic: optionalNullableString.default(null),
+        semrushTraffic: optionalNullableString.default(null),
+        ahrefsTraffic: optionalNullableString.default(null),
+        followedBacklinks: optionalNullableString.default(null),
+        noFollowedBacklinks: optionalNullableString.default(null),
+        domainAge: optionalNullableString.default(null),
+        totalDeals: z.coerce
+            .number()
+            .int()
+            .min(0, 'Total deals cannot be negative')
+            .optional()
+            .default(0)
+    })
 });
 
 // 2. Check Domain Pre-Check Query Schema
@@ -245,93 +232,94 @@ const websiteIdParamSchema = z.object({
 });
 
 // 5. Bulk CSV Row Validation Schema (Supports pipe '|' or comma ',' separated subCategories)
-const csvWebsiteRowSchema = z
-    .object({
-        domain: domainFieldSchema,
-        country: z
-            .string({ error: 'Country is mandatory', required_error: 'Country is mandatory' })
-            .trim()
-            .min(2, 'Country is mandatory and must be at least 2 characters'),
-        otherCountriesCount: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
-            z.number().int().min(0).default(0)
-        ),
-        category: z.enum(VALID_CATEGORY_NAMES, {
-            error: `Category must be one of: ${VALID_CATEGORY_NAMES.join(', ')}`,
+const csvWebsiteRowSchema = z.object({
+    domain: domainFieldSchema,
+    country: z
+        .string({ error: 'Country is mandatory', required_error: 'Country is mandatory' })
+        .trim()
+        .min(2, 'Country is mandatory and must be at least 2 characters'),
+    otherCountriesCount: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
+        z.number().int().min(0).default(0)
+    ),
+    category: z
+        .string({
+            error: 'Category is mandatory in CSV',
             required_error: 'Category is mandatory in CSV'
-        }),
-        subCategories: z.preprocess(
-            (val) => {
-                if (Array.isArray(val)) return val.map((s) => String(s).trim()).filter(Boolean);
-                if (typeof val === 'string' && val.trim().length > 0) {
-                    return val
-                        .split(/[|,]/)
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                }
-                return [];
-            },
-            z
-                .array(z.string())
-                .min(1, 'At least 1 subcategory is required in CSV (e.g. Guest Posts|Local SEO)')
-                .transform((arr) => [...new Set(arr)])
-        ),
-        price: z.coerce
-            .number({ error: 'Price must be a valid number', invalid_type_error: 'Price must be a valid number' })
-            .min(5, 'Price must be between $5 and $20,000')
-            .max(20000, 'Price must be between $5 and $20,000'),
-        contentWritingPrice: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
-            z.number().nonnegative('Content writing price cannot be negative').default(0)
-        ),
-        turnaroundDays: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 3 : Number(val)),
-            z
-                .number({ error: 'Turnaround days must be a number', invalid_type_error: 'Turnaround days must be a number' })
-                .int('Turnaround days must be an integer')
-                .min(1, 'Turnaround days must be between 1 and 30 days')
-                .max(30, 'Turnaround days must be between 1 and 30 days')
-        ),
-        maxLinksAllowed: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 2 : Number(val)),
-            z.number().int().min(1).max(5).default(2)
-        ),
-        linkType: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 'DoFollow' : String(val).trim()),
-            z.enum(['DoFollow', 'NoFollow']).default('DoFollow')
-        ),
-        language: z
-            .string()
-            .trim()
-            .optional()
-            .transform((val) => (val && val.length > 0 ? val : 'English')),
+        })
+        .trim()
+        .min(1, 'Category is mandatory in CSV'),
+    subCategories: z.preprocess(
+        (val) => {
+            if (Array.isArray(val)) return val.map((s) => String(s).trim()).filter(Boolean);
+            if (typeof val === 'string' && val.trim().length > 0) {
+                return val
+                    .split(/[|,]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+            }
+            return [];
+        },
+        z
+            .array(z.string().trim().min(1))
+            .min(1, 'At least 1 subcategory is required in CSV (e.g. Guest Posts|Local SEO)')
+            .transform((arr) => [...new Set(arr)])
+    ),
+    price: z.coerce
+        .number({ error: 'Price must be a valid number', invalid_type_error: 'Price must be a valid number' })
+        .min(5, 'Price must be between $5 and $20,000')
+        .max(20000, 'Price must be between $5 and $20,000'),
+    contentWritingPrice: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
+        z.number().nonnegative('Content writing price cannot be negative').default(0)
+    ),
+    turnaroundDays: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 3 : Number(val)),
+        z
+            .number({ error: 'Turnaround days must be a number', invalid_type_error: 'Turnaround days must be a number' })
+            .int('Turnaround days must be an integer')
+            .min(1, 'Turnaround days must be between 1 and 30 days')
+            .max(30, 'Turnaround days must be between 1 and 30 days')
+    ),
+    maxLinksAllowed: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 2 : Number(val)),
+        z.number().int().min(1).max(5).default(2)
+    ),
+    linkType: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 'DoFollow' : String(val).trim()),
+        z.enum(['DoFollow', 'NoFollow']).default('DoFollow')
+    ),
+    language: z
+        .string()
+        .trim()
+        .optional()
+        .transform((val) => (val && val.length > 0 ? val : 'English')),
 
-        // Metrics
-        mozDA: csvOptionalMetricScore('Moz DA'),
-        ahrefsDR: csvOptionalMetricScore('Ahrefs DR'),
-        semrushAS: csvOptionalMetricScore('Semrush AS'),
+    // Metrics
+    mozDA: csvOptionalMetricScore('Moz DA'),
+    ahrefsDR: csvOptionalMetricScore('Ahrefs DR'),
+    semrushAS: csvOptionalMetricScore('Semrush AS'),
 
-        // Traffic, Backlinks & Domain Info
-        monthlyTraffic: optionalNullableString.default(null),
-        semrushTraffic: optionalNullableString.default(null),
-        ahrefsTraffic: optionalNullableString.default(null),
-        followedBacklinks: optionalNullableString.default(null),
-        noFollowedBacklinks: optionalNullableString.default(null),
-        domainAge: optionalNullableString.default(null),
-        totalDeals: z.preprocess(
-            (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
-            z.number().int().min(0).default(0)
-        ),
-        samplePostUrl: z
-            .string()
-            .trim()
-            .url('Sample post URL must be a valid URL')
-            .optional()
-            .nullable()
-            .or(z.literal(''))
-            .transform((val) => (val === '' ? null : val ?? null))
-    })
-    .superRefine(validateCategoryAndSubCategories);
+    // Traffic, Backlinks & Domain Info
+    monthlyTraffic: optionalNullableString.default(null),
+    semrushTraffic: optionalNullableString.default(null),
+    ahrefsTraffic: optionalNullableString.default(null),
+    followedBacklinks: optionalNullableString.default(null),
+    noFollowedBacklinks: optionalNullableString.default(null),
+    domainAge: optionalNullableString.default(null),
+    totalDeals: z.preprocess(
+        (val) => (val === '' || val === undefined || val === null ? 0 : Number(val)),
+        z.number().int().min(0).default(0)
+    ),
+    samplePostUrl: z
+        .string()
+        .trim()
+        .url('Sample post URL must be a valid URL')
+        .optional()
+        .nullable()
+        .or(z.literal(''))
+        .transform((val) => (val === '' ? null : val ?? null))
+});
 
 // ============================================================================
 // ADMIN & CATEGORY DROPDOWN VALIDATION SCHEMAS
@@ -353,7 +341,7 @@ const adminListWebsitesQuerySchema = z.object({
 
 // 7. Admin Verify / Update Website Status & SEO Metrics Schema (Supports Slug & ObjectId)
 const adminReviewWebsiteSchema = z.object({
-   params: z.object({
+    params: z.object({
         slug: z
             .string({ error: 'Website slug is required', required_error: 'Website slug is required' })
             .trim()
@@ -369,9 +357,9 @@ const adminReviewWebsiteSchema = z.object({
                 required_error: 'Status is required'
             }),
             adminReviewNotes: optionalNullableString,
-            category: z.enum(VALID_CATEGORY_NAMES).optional(),
+            category: z.string().trim().min(1, 'Category cannot be empty').optional(),
             subCategories: z
-                .array(z.string().trim().min(1))
+                .array(z.string().trim().min(1, 'Subcategory cannot be empty'))
                 .min(1, 'At least 1 subcategory is required')
                 .transform((arr) => [...new Set(arr)])
                 .optional(),
@@ -395,9 +383,7 @@ const adminReviewWebsiteSchema = z.object({
                         path: ['subCategories'],
                         message: 'Both category and subCategories must be provided together when updating category'
                     });
-                    return;
                 }
-                validateCategoryAndSubCategories(data, ctx);
             }
         })
 });
@@ -405,14 +391,17 @@ const adminReviewWebsiteSchema = z.object({
 // 8. Get Subcategories by Main Category Query Schema (Dropdown 2)
 const getSubCategoriesQuerySchema = z.object({
     query: z.object({
-        category: z.enum(VALID_CATEGORY_NAMES, {
-            error: `Please provide a valid category (${VALID_CATEGORY_NAMES.join(', ')})`,
-            required_error: 'Category query parameter is required'
-        })
+        category: z
+            .string({
+                error: 'Category query parameter is required',
+                required_error: 'Category query parameter is required'
+            })
+            .trim()
+            .min(1, 'Category query parameter is required')
     })
 });
 
-// 9. Seller: Update Website Schema
+// 9. Seller: Update Website Schema (Supports Custom Category/SubCategory on Update too)
 const updateWebsiteSchema = z.object({
     params: z.object({
         slug: z
@@ -425,15 +414,34 @@ const updateWebsiteSchema = z.object({
     }),
     body: z
         .object({
+            isCustomCategory: z.boolean().optional(),
             category: z
-                .enum(VALID_CATEGORY_NAMES, {
-                    error: 'Please select a valid category'
-                })
+                .string()
+                .trim()
+                .min(2, 'Category must be at least 2 characters long')
+                .max(80, 'Category cannot exceed 80 characters')
                 .optional(),
             subCategories: z
-                .array(z.string().trim().min(1))
-                .min(1, 'Please select at least 1 subcategory')
-                .transform((arr) => [...new Set(arr)])
+                .array(
+                    z
+                        .string()
+                        .trim()
+                        .min(2, 'Subcategory must be at least 2 characters long')
+                        .max(80, 'Subcategory cannot exceed 80 characters')
+                )
+                .min(1, 'Please select or enter at least 1 subcategory')
+                .transform((arr) => {
+                    const seen = new Set();
+                    const unique = [];
+                    for (const item of arr) {
+                        const key = item.toLowerCase();
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            unique.push(item);
+                        }
+                    }
+                    return unique;
+                })
                 .optional(),
             country: z
                 .string()
@@ -504,15 +512,13 @@ const updateWebsiteSchema = z.object({
                         message:
                             'Both category and subCategories must be provided together when updating category'
                     });
-                    return;
                 }
-                validateCategoryAndSubCategories(data, ctx);
             }
         })
 });
 
 const websiteSlugParamSchema = z.object({
-   params: z.object({
+    params: z.object({
         slug: z
             .string({ error: 'Website slug is required', required_error: 'Website slug is required' })
             .trim()
@@ -521,8 +527,8 @@ const websiteSlugParamSchema = z.object({
             .max(150, 'Website slug is too long')
             .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
     })
-}); 
-        
+});
+
 module.exports = {
     addWebsiteSchema,
     checkDomainQuerySchema,

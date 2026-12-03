@@ -6,11 +6,16 @@ const {
     createSingleListing,
     uploadBulkCsvListings,
     getMyListings,
-    getMainCategories,
-    getSubCategoriesByCategory,
     updateMyListing,
     getMyWebsiteDetails
 } = require('../controllers/seller/website.controller');
+
+const {
+    getApprovedCategories,
+    getApprovedSubCategoriesByCategory,
+    requestCategoryOrSubCategories,
+    getSellerCategoryRequests
+} = require('../controllers/category.controller');
 
 const {
     addPressRelease,
@@ -26,6 +31,11 @@ const {
     prSlugParamSchema
 } = require('../validations/pressRelease.validation');
 
+const {
+    sellerRequestCategorySchema,
+    getSubCategoriesByCategoryQuerySchema
+} = require('../validations/category.validation');
+
 const { verifyJWT } = require('../middlewares/auth.middleware');
 const { authorizeRoles } = require('../middlewares/rbac.middleware');
 const validate = require('../middlewares/validate.middleware');
@@ -36,16 +46,30 @@ const {
     addWebsiteSchema,
     checkDomainQuerySchema,
     listWebsitesQuerySchema,
-    getSubCategoriesQuerySchema,
     updateWebsiteSchema,
     websiteSlugParamSchema
 } = require('../validations/website.validation');
 
-router.get('/categories', getMainCategories);
-router.get('/subcategories', validate(getSubCategoriesQuerySchema), getSubCategoriesByCategory);
+// Dynamic Approved Categories & SubCategories (Same purane URLs, ab DB-driven)
+router.get('/categories', getApprovedCategories);
+router.get(
+    '/subcategories',
+    validate(getSubCategoriesByCategoryQuerySchema),
+    getApprovedSubCategoriesByCategory
+);
 
+// Protected Seller Routes
 router.use(verifyJWT, authorizeRoles(USER_ROLES.SELLER));
 
+// Seller Custom Category & SubCategory Requests
+router.post(
+    '/categories/request',
+    validate(sellerRequestCategorySchema),
+    requestCategoryOrSubCategories
+);
+router.get('/categories/my-requests', getSellerCategoryRequests);
+
+// Website Listings Management
 router.get('/check-domain', validate(checkDomainQuerySchema), checkDomainStats);
 router.post('/websites', validate(addWebsiteSchema), createSingleListing);
 router.post('/websites/bulk-csv', uploadCsv.single('file'), uploadBulkCsvListings);
