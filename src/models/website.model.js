@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const { VALID_CATEGORY_NAMES } = require('../constants/category.constant');
 
 const websiteSchema = new mongoose.Schema(
     {
@@ -24,13 +23,9 @@ const websiteSchema = new mongoose.Schema(
             trim: true,
             index: true
         },
-       category: {
+        category: {
             type: String,
             required: [true, 'Category is required'],
-            enum: {
-                values: VALID_CATEGORY_NAMES,
-                message: '{VALUE} is not a valid category'
-            },
             trim: true,
             index: true
         },
@@ -50,7 +45,7 @@ const websiteSchema = new mongoose.Schema(
             required: [true, 'Country is required'],
             trim: true
         },
-        // NEW: UI me "Country: United States +4 Others" dikhane ke liye
+        // UI me "Country: United States +4 Others" dikhane ke liye
         otherCountriesCount: {
             type: Number,
             default: 0,
@@ -67,26 +62,22 @@ const websiteSchema = new mongoose.Schema(
         ahrefsDR: { type: Number, default: null, min: 0, max: 100 },
         semrushAS: { type: Number, default: null, min: 0, max: 100 },
 
-        // Existing field + NEW Semrush & Ahrefs split traffic for UI
+        // Existing field + Semrush & Ahrefs split traffic for UI
         monthlyTraffic: { type: String, default: null },
         semrushTraffic: { type: String, default: null }, // e.g., "120.8M"
         ahrefsTraffic: { type: String, default: null },  // e.g., "75.9M"
 
-        
         followedBacklinks: { type: String, default: null },   // e.g., "266.8M"
         noFollowedBacklinks: { type: String, default: null }, // e.g., "55.9M"
 
-       
         domainAge: { type: String, default: null },
 
-   
         totalDeals: {
             type: Number,
             default: 0,
             min: 0
         },
 
-   
         price: {
             type: Number,
             required: true,
@@ -121,7 +112,25 @@ const websiteSchema = new mongoose.Schema(
             trim: true
         },
 
-      
+        /* --- HOLD: Admin-Controlled Image, In-House & Landing Page Flags ---
+        thumbnail: {
+            type: String,
+            default: null,
+            trim: true
+        },
+        isInhouse: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        showOnLandingPage: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        ------------------------------------------------------------------- */
+
+        // --- Verification & Admin Status ---
         isVerified: {
             type: Boolean,
             default: false,
@@ -145,10 +154,12 @@ const websiteSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-
 websiteSchema.index({ sellerId: 1, domain: 1 }, { unique: true });
 
+websiteSchema.index({ status: 1, category: 1, subCategories: 1, price: 1 });
 
-websiteSchema.index({ status: 1, category: 1,subCategories: 1, price: 1 });
+/* --- HOLD: In-House & Landing Page Compound Index ---
+websiteSchema.index({ status: 1, isInhouse: 1, showOnLandingPage: 1, createdAt: -1 });
+------------------------------------------------------ */
 
-module.exports = mongoose.model('Website', websiteSchema);
+module.exports = mongoose.models.Website || mongoose.model('Website', websiteSchema);

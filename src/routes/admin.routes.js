@@ -48,6 +48,15 @@ const {
 } = require('../controllers/admin/package.controller');
 
 const {
+    adminCreateCategory,
+    adminAddSubCategories,
+    adminListCategories,
+    adminReviewCategory,
+    adminReviewSubCategory,
+    adminUpdateCategory
+} = require('../controllers/category.controller');
+
+const {
     adminListWebsitesQuerySchema,
     websiteSlugParamSchema,
     adminReviewWebsiteSchema
@@ -77,13 +86,21 @@ const {
     prSlugParamSchema
 } = require('../validations/pressRelease.validation');
 
+const {
+    adminCreateCategorySchema,
+    adminAddSubCategoriesSchema,
+    adminUpdateCategorySchema,
+    adminReviewCategorySchema,
+    adminReviewSubCategorySchema,
+    adminListCategoriesQuerySchema
+} = require('../validations/category.validation');
+
 // Middlewares
 const validate = require('../middlewares/validate.middleware');
 const { loginLimiter } = require('../middlewares/rateLimiter.middleware');
 const { verifyJWT } = require('../middlewares/auth.middleware');
 const { authorizeRoles } = require('../middlewares/rbac.middleware');
 const { USER_ROLES } = require('../constants/roles.constant');
-
 
 // Validations
 const {
@@ -142,6 +159,26 @@ router.patch(
     updatePortfolioStatus
 );
 
+// Dynamic Category & SubCategory Management & Verification Section
+router.get('/categories', validate(adminListCategoriesQuerySchema), adminListCategories);
+router.post('/categories', validate(adminCreateCategorySchema), adminCreateCategory);
+router.patch('/categories/:categoryId', validate(adminUpdateCategorySchema), adminUpdateCategory);
+router.post(
+    '/categories/:categoryId/subcategories',
+    validate(adminAddSubCategoriesSchema),
+    adminAddSubCategories
+);
+router.patch(
+    '/categories/:categoryId/review',
+    validate(adminReviewCategorySchema),
+    adminReviewCategory
+);
+router.patch(
+    '/categories/:categoryId/subcategories/:subCategoryId/review',
+    validate(adminReviewSubCategorySchema),
+    adminReviewSubCategory
+);
+
 // Admin Website Listing & Verification Section
 router.get('/websites', validate(adminListWebsitesQuerySchema), getAllWebsitesForAdmin);
 router.get('/websites/:slug', validate(websiteSlugParamSchema), getWebsiteDetailsForAdmin);
@@ -164,4 +201,4 @@ router.get('/press-releases', getAllPressReleasesAdmin);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePressReleaseAdmin);
 router.patch('/press-releases/:slug/status', validate(reviewPressReleaseStatusSchema), reviewPressReleaseStatus);
 
-module.exports = router;   
+module.exports = router;
