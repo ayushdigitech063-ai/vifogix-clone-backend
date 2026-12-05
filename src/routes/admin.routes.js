@@ -57,6 +57,20 @@ const {
 } = require('../controllers/category.controller');
 
 const {
+    createLanguage,
+    bulkCreateLanguages,
+    listLanguages,
+    updateLanguage
+} = require('../controllers/admin/language.controller');
+
+const {
+    createCountry,
+    bulkCreateCountries,
+    listCountries,
+    updateCountry
+} = require('../controllers/admin/country.controller');
+
+const {
     adminListWebsitesQuerySchema,
     websiteSlugParamSchema,
     adminReviewWebsiteSchema
@@ -74,6 +88,20 @@ const {
     reviewPackageSchema,
     listPackagesQuerySchema
 } = require('../validations/package.validation');
+
+const {
+    adminCreateLanguageSchema,
+    adminBulkCreateLanguagesSchema,
+    adminUpdateLanguageSchema,
+    adminListLanguagesQuerySchema
+} = require('../validations/language.validation');
+
+const {
+    adminCreateCountrySchema,
+    adminBulkCreateCountriesSchema,
+    adminUpdateCountrySchema,
+    adminListCountriesQuerySchema
+} = require('../validations/country.validation');
 
 const {
     getAllPressReleasesAdmin,
@@ -200,5 +228,19 @@ router.delete('/packages/:slug', validate(packageSlugParamSchema), removePackage
 router.get('/press-releases', getAllPressReleasesAdmin);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePressReleaseAdmin);
 router.patch('/press-releases/:slug/status', validate(reviewPressReleaseStatusSchema), reviewPressReleaseStatus);
+
+
+// Dynamic Countries Management Section (Admin Only)
+router.get('/countries', validate(adminListCountriesQuerySchema), listCountries);
+router.post('/countries', validate(adminCreateCountrySchema), createCountry);
+router.post('/countries/bulk', validate(adminBulkCreateCountriesSchema), bulkCreateCountries);
+router.patch('/countries/:countryId', validate(adminUpdateCountrySchema), updateCountry);
+
+
+// Dynamic Languages Management Section (Admin Only)
+router.get('/languages', validate(adminListLanguagesQuerySchema), listLanguages);
+router.post('/languages', validate(adminCreateLanguageSchema), createLanguage);
+router.post('/languages/bulk', validate(adminBulkCreateLanguagesSchema), bulkCreateLanguages);
+router.patch('/languages/:languageId', validate(adminUpdateLanguageSchema), updateLanguage);
 
 module.exports = router;

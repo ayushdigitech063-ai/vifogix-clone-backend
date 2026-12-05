@@ -21,6 +21,8 @@ const {
     getPublicPortfolioDetails
 } = require('../controllers/portfolio.controller')
 const { portfolioSlugParamSchema } = require('../validations/portfolio.validation');
+const { getLanguagesDropdown } = require('../controllers/admin/language.controller');
+const { getCountriesDropdown } = require('../controllers/admin/country.controller');
 
 // Middlewares & Validations
 const validate = require('../middlewares/validate.middleware');
@@ -50,8 +52,12 @@ router.post('/packages/:slug/calculate-price', validate(calculatePackagePriceSch
 router.get('/press-releases', getPublicPressReleases);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePublicPressRelease);
 
+// 5. Public Dropdowns (Active Languages & Countries for Seller Form & Marketplace Filters)
+router.get('/languages', getLanguagesDropdown);
+router.get('/countries', getCountriesDropdown);
 
-//portfolia 
+
+//6. portfolia 
 router.get('/portfolio/categories', getPortfolioCategories);
 router.get('/portfolio', getPublicPortfolioList);
 router.get('/portfolio/:slug', validate(portfolioSlugParamSchema), getPublicPortfolioDetails);
