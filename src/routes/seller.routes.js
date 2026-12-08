@@ -11,6 +11,19 @@ const {
 } = require('../controllers/seller/website.controller');
 
 const {
+    submitWebsiteListing,
+    getMyWebsiteListings,
+    getMyWebsiteListingById,
+    updateMyWebsiteListing
+} = require('../controllers/seller/websiteListing.controller');
+const {
+    createWebsiteListingSchema,
+    updateWebsiteListingSchema,
+    listMyWebsiteListingsQuerySchema,
+    websiteListingIdParamSchema
+} = require('../validations/websiteListing.validation');
+
+const {
     getApprovedCategories,
     getApprovedSubCategoriesByCategory,
     requestCategoryOrSubCategories,
@@ -83,5 +96,16 @@ router.get('/press-releases', getMyPressReleases);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSingleMyPressRelease);
 router.patch('/press-releases/:slug', validate(updatePressReleaseSchema), updateMyPressRelease);
 router.delete('/press-releases/:slug', validate(prSlugParamSchema), deleteMyPressRelease);
+
+// Competing Website Listings Management (Proposals on Already-Listed Domains)
+router.post(
+    '/websites/:slug/listings',
+    validate(createWebsiteListingSchema),
+    submitWebsiteListing
+);
+router.get('/listings', validate(listMyWebsiteListingsQuerySchema), getMyWebsiteListings);
+router.get('/listings/:listingId', validate(websiteListingIdParamSchema), getMyWebsiteListingById);
+router.patch('/listings/:listingId', validate(updateWebsiteListingSchema), updateMyWebsiteListing);
+
 
 module.exports = router;

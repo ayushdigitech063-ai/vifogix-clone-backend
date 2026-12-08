@@ -34,7 +34,11 @@ const {
 const {
     getAllWebsitesForAdmin,
     getWebsiteDetailsForAdmin,
-    updateWebsiteVerificationStatus
+    updateWebsiteVerificationStatus,
+    createInhouseWebsite,
+    getAdminInhouseWebsites,
+    updateInhouseWebsite,
+    deleteInhouseWebsite
 } = require('../controllers/seller/website.controller');
 
 const {
@@ -73,7 +77,9 @@ const {
 const {
     adminListWebsitesQuerySchema,
     websiteSlugParamSchema,
-    adminReviewWebsiteSchema
+    adminReviewWebsiteSchema,
+    adminCreateInhouseWebsiteSchema,
+    adminUpdateInhouseWebsiteSchema
 } = require('../validations/website.validation');
 
 const {
@@ -108,6 +114,16 @@ const {
     getSinglePressReleaseAdmin,
     reviewPressReleaseStatus
 } = require('../controllers/seller/pressRelease.controller');
+
+const {
+    adminGetWebsiteListings,
+    adminReviewWebsiteListing
+} = require('../controllers/seller/websiteListing.controller');
+
+const {
+    adminListWebsiteListingsQuerySchema,
+    adminReviewWebsiteListingSchema
+} = require('../validations/websiteListing.validation');
 
 const {
     reviewPressReleaseStatusSchema,
@@ -207,10 +223,30 @@ router.patch(
     adminReviewSubCategory
 );
 
-// Admin Website Listing & Verification Section
+// Admin Website Listing & Verification Section (Seller Websites)
 router.get('/websites', validate(adminListWebsitesQuerySchema), getAllWebsitesForAdmin);
 router.get('/websites/:slug', validate(websiteSlugParamSchema), getWebsiteDetailsForAdmin);
 router.patch('/websites/:slug/review', validate(adminReviewWebsiteSchema), updateWebsiteVerificationStatus);
+
+// Admin Dedicated In-House Websites Management Section (Auto-Verified + Cloudinary Thumbnail)
+router.get('/inhouse-websites', validate(adminListWebsitesQuerySchema), getAdminInhouseWebsites);
+router.post(
+    '/inhouse-websites',
+    upload.single('thumbnail'),
+    validate(adminCreateInhouseWebsiteSchema),
+    createInhouseWebsite
+);
+router.patch(
+    '/inhouse-websites/:slug',
+    upload.single('thumbnail'),
+    validate(adminUpdateInhouseWebsiteSchema),
+    updateInhouseWebsite
+);
+router.delete(
+    '/inhouse-websites/:slug',
+    validate(websiteSlugParamSchema),
+    deleteInhouseWebsite
+);
 
 // Footer Management Section (Admin Only Update)
 router.patch('/footer', validate(updateFooterSchema), modifyFooter);
@@ -229,18 +265,28 @@ router.get('/press-releases', getAllPressReleasesAdmin);
 router.get('/press-releases/:slug', validate(prSlugParamSchema), getSinglePressReleaseAdmin);
 router.patch('/press-releases/:slug/status', validate(reviewPressReleaseStatusSchema), reviewPressReleaseStatus);
 
-
 // Dynamic Countries Management Section (Admin Only)
 router.get('/countries', validate(adminListCountriesQuerySchema), listCountries);
 router.post('/countries', validate(adminCreateCountrySchema), createCountry);
 router.post('/countries/bulk', validate(adminBulkCreateCountriesSchema), bulkCreateCountries);
 router.patch('/countries/:countryId', validate(adminUpdateCountrySchema), updateCountry);
 
-
 // Dynamic Languages Management Section (Admin Only)
 router.get('/languages', validate(adminListLanguagesQuerySchema), listLanguages);
 router.post('/languages', validate(adminCreateLanguageSchema), createLanguage);
 router.post('/languages/bulk', validate(adminBulkCreateLanguagesSchema), bulkCreateLanguages);
 router.patch('/languages/:languageId', validate(adminUpdateLanguageSchema), updateLanguage);
+
+// Admin Competing Website Listings (Offers/Proposals) Moderation Section
+router.get(
+    '/website-listings',
+    validate(adminListWebsiteListingsQuerySchema),
+    adminGetWebsiteListings
+);
+router.patch(
+    '/website-listings/:listingId/review',
+    validate(adminReviewWebsiteListingSchema),
+    adminReviewWebsiteListing
+);
 
 module.exports = router;

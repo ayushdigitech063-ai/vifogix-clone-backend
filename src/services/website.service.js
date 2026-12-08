@@ -1,13 +1,22 @@
 const fs = require('fs');
 const csv = require('csv-parser');
 const Website = require('../models/website.model');
+const WebsiteListing = require('../models/websiteListing.model');
 const User = require('../models/user.model');
 const Category = require('../models/category.model');
+const Country = require('../models/country.model');
+const Language = require('../models/language.model');
 const ApiError = require('../utils/ApiError');
 const { csvWebsiteRowSchema } = require('../validations/website.validation');
 const { generateDomainSlug } = require('../utils/slugify');
+const {
+    uploadOnCloudinary,
+    deleteFromCloudinary,
+    removeLocalFile
+} = require('../utils/cloudinary');
 
 const MAX_CSV_ROWS = 500;
+const INHOUSE_CLOUDINARY_FOLDER = 'marketplace_inhouse_websites';
 
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -45,6 +54,85 @@ const cleanCsvIssueMessage = (field, rawMessage = '') => {
         return `Invalid ${field} format`;
     }
     return rawMessage;
+};
+
+// MASTER Validator & Splitter for Countries (First item = Primary Country, rest = otherCountries)
+const validateAndNormalizeCountries = async (countries = []) => {
+    const activeCountryDocs = await Country.find({ isActive: true }).select('name').lean();
+    const activeCountryMap = new Map(
+        activeCountryDocs.map((doc) => [doc.name.trim().toLowerCase(), doc.name])
+    );
+
+    const normalizedCountries = [];
+    const invalidCountries = [];
+
+    for (const rawCountry of countries) {
+        const key = String(rawCountry).trim().toLowerCase();
+        const canonicalName = activeCountryMap.get(key);
+        if (canonicalName) {
+            if (!normalizedCountries.includes(canonicalName)) {
+                normalizedCountries.push(canonicalName);
+            }
+        } else {
+            invalidCountries.push(rawCountry);
+        }
+    }
+
+    if (invalidCountries.length > 0) {
+        const msg = `Invalid or inactive country/countries: ${invalidCountries.join(', ')}`;
+        throw ApiError(400, msg, [{ field: 'countries', message: msg }]);
+    }
+
+    if (normalizedCountries.length === 0) {
+        throw ApiError(400, 'Please select at least 1 active country', [
+            { field: 'countries', message: 'Please select at least 1 active country' }
+        ]);
+    }
+
+    const primaryCountry = normalizedCountries[0];
+    const otherCountries = normalizedCountries.slice(1);
+
+    return {
+        country: primaryCountry,
+        otherCountries,
+        otherCountriesCount: otherCountries.length
+    };
+};
+
+// MASTER Validator for Languages
+const validateAndNormalizeLanguages = async (languages = []) => {
+    const activeLanguageDocs = await Language.find({ isActive: true }).select('name').lean();
+    const activeLanguageMap = new Map(
+        activeLanguageDocs.map((doc) => [doc.name.trim().toLowerCase(), doc.name])
+    );
+
+    const normalizedLanguages = [];
+    const invalidLanguages = [];
+
+    for (const rawLang of languages) {
+        const key = String(rawLang).trim().toLowerCase();
+        const canonicalName = activeLanguageMap.get(key);
+        if (canonicalName) {
+            if (!normalizedLanguages.includes(canonicalName)) {
+                normalizedLanguages.push(canonicalName);
+            }
+        } else {
+            invalidLanguages.push(rawLang);
+        }
+    }
+
+    if (invalidLanguages.length > 0) {
+        const msg = `Invalid or inactive language(s): ${invalidLanguages.join(', ')}`;
+        throw ApiError(400, msg, [{ field: 'languages', message: msg }]);
+    }
+
+    if (normalizedLanguages.length === 0) {
+        throw ApiError(400, 'Please select at least 1 active language', [
+            { field: 'languages', message: 'Please select at least 1 active language' }
+        ]);
+    }
+
+    return normalizedLanguages;
 };
 
 // STRICT Validator (Used for Bulk CSV Upload & Admin Website Activation Guard)
@@ -110,7 +198,7 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         name: { $regex: new RegExp(`^${escapeRegex(cleanCatName)}$`, 'i') }
     });
 
-    // CASE 1: Category pehle se DB mein hai (APPROVED / PENDING / REJECTED)
+    // CASE 1: Category already exists in DB (APPROVED / PENDING / REJECTED)
     if (existingCategory) {
         if (existingCategory.status === 'REJECTED') {
             throw ApiError(
@@ -192,7 +280,7 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         };
     }
 
-    // CASE 2: Bilkul Nayi Custom Category + SubCategories -> Create PENDING Category for Admin
+    // CASE 2: Brand New Custom Category + SubCategories -> Create PENDING Category for Admin
     const slug = await generateUniqueCategorySlug(cleanCatName);
     const cleanedSubNames = [...new Set(subCategories.map((s) => String(s).trim()))];
 
@@ -226,61 +314,129 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
 };
 
 const getDomainRegistrationHistory = async (domain) => {
-    const previousListings = await Website.find({ domain })
+    const masterWebsite = await Website.findOne({ domain })
+        .select('_id domain slug category subCategories mozDA ahrefsDR createdAt price isVerified status')
+        .lean();
+
+    if (!masterWebsite) {
+        return {
+            domain,
+            isAlreadyListed: false,
+            canSubmitFullForm: true,
+            canSubmitListing: false,
+            alreadyRegisteredCount: 0,
+            existingWebsite: null,
+            history: []
+        };
+    }
+
+    const competingListings = await WebsiteListing.find({ websiteId: masterWebsite._id })
         .select('createdAt price isVerified status')
         .sort({ createdAt: 1 })
         .lean();
 
-    return {
-        domain,
-        isAlreadyListed: previousListings.length > 0,
-        alreadyRegisteredCount: previousListings.length,
-        history: previousListings.map((item, index) => ({
-            position: index + 1,
+    const history = [
+        {
+            position: 1,
+            type: 'PRIMARY_WEBSITE',
+            registeredAt: masterWebsite.createdAt,
+            price: masterWebsite.price,
+            isVerified: masterWebsite.isVerified
+        },
+        ...competingListings.map((item, idx) => ({
+            position: idx + 2,
+            type: 'COMPETING_LISTING',
             registeredAt: item.createdAt,
             price: item.price,
             isVerified: item.isVerified
         }))
+    ];
+
+    return {
+        domain,
+        isAlreadyListed: true,
+        canSubmitFullForm: false,
+        canSubmitListing: masterWebsite.status !== 'REJECTED' && masterWebsite.status !== 'SUSPENDED',
+        alreadyRegisteredCount: history.length,
+        existingWebsite: {
+            _id: masterWebsite._id,
+            domain: masterWebsite.domain,
+            slug: masterWebsite.slug,
+            category: masterWebsite.category,
+            subCategories: masterWebsite.subCategories,
+            mozDA: masterWebsite.mozDA,
+            ahrefsDR: masterWebsite.ahrefsDR,
+            status: masterWebsite.status,
+            isVerified: masterWebsite.isVerified
+        },
+        history
     };
 };
 
 const addSingleWebsite = async (sellerId, validatedData) => {
     const { domain } = validatedData;
 
-    const alreadyAddedBySelf = await Website.findOne({ sellerId, domain }).lean();
-    if (alreadyAddedBySelf) {
-        throw ApiError(409, `You have already registered this domain '${domain}'.`, [
-            { field: 'domain', message: `You have already registered this domain '${domain}'.` }
-        ]);
+    const existingMasterWebsite = await Website.findOne({ domain })
+        .select('sellerId domain slug status')
+        .lean();
+
+    if (existingMasterWebsite) {
+        if (String(existingMasterWebsite.sellerId) === String(sellerId)) {
+            throw ApiError(409, `You have already registered this domain '${domain}'.`, [
+                { field: 'domain', message: `You have already registered this domain '${domain}'.` }
+            ]);
+        }
+
+        throw ApiError(
+            409,
+            `This domain '${domain}' is already registered on the marketplace. Please submit a competing listing offer instead.`,
+            [
+                {
+                    field: 'domain',
+                    message: `Domain '${domain}' already exists (slug: ${existingMasterWebsite.slug}). Submit a competing listing offer instead.`
+                }
+            ]
+        );
     }
 
-    // Resolve Approved Category/SubCategories OR Auto-Create PENDING Request for Admin
-    const resolvedCategory = await resolveOrRequestCategoryForWebsite(
-        sellerId,
-        validatedData.category,
-        validatedData.subCategories
-    );
+    // Validate Countries (First = Primary, Rest = otherCountries) & Languages against Admin Master Collections
+    const [resolvedCountries, normalizedLanguages, resolvedCategory] = await Promise.all([
+        validateAndNormalizeCountries(validatedData.countries),
+        validateAndNormalizeLanguages(validatedData.languages),
+        resolveOrRequestCategoryForWebsite(
+            sellerId,
+            validatedData.category,
+            validatedData.subCategories
+        )
+    ]);
 
-    const totalPreviousSellers = await Website.countDocuments({ domain });
     const slug = await generateDomainSlug(Website, domain);
 
     const newWebsite = await Website.create({
         sellerId,
         domain: validatedData.domain,
         slug,
-        country: validatedData.country,
-        otherCountriesCount: validatedData.otherCountriesCount ?? 0,
+        country: resolvedCountries.country,
+        otherCountries: resolvedCountries.otherCountries,
+        otherCountriesCount: resolvedCountries.otherCountriesCount,
         category: resolvedCategory.category,
         subCategories: resolvedCategory.subCategories,
-        language: validatedData.language,
+        languages: normalizedLanguages,
 
-        // Commercial Details
+        // Commercial Details & Pitch
         price: validatedData.price,
         contentWritingPrice: validatedData.contentWritingPrice ?? 0,
+        linkInsertionPrice: validatedData.linkInsertionPrice ?? null,
         turnaroundDays: validatedData.turnaroundDays,
         maxLinksAllowed: validatedData.maxLinksAllowed ?? 2,
         linkType: validatedData.linkType ?? 'DoFollow',
         samplePostUrl: validatedData.samplePostUrl ?? null,
+        description: validatedData.description ?? null,
+
+        // Restricted Niche Acceptance Flags
+        allowAdult: validatedData.allowAdult ?? false,
+        allowGambling: validatedData.allowGambling ?? false,
+        allowCasinoBetting: validatedData.allowCasinoBetting ?? false,
 
         mozDA: validatedData.mozDA ?? null,
         ahrefsDR: validatedData.ahrefsDR ?? null,
@@ -301,11 +457,8 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         website: newWebsite,
         categoryApproval: resolvedCategory.categoryApproval,
         domainStats: {
-            alreadyRegisteredCount: totalPreviousSellers,
-            message:
-                totalPreviousSellers > 0
-                    ? `${totalPreviousSellers} other seller(s) have listed this domain previously.`
-                    : 'Congratulations! You are the first seller to register this domain.'
+            alreadyRegisteredCount: 0,
+            message: 'Congratulations! You are the first seller to register this domain.'
         }
     };
 };
@@ -331,16 +484,16 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
 
                 const mappedInput = {
                     domain: rawRow.domain ?? rawRow.Domain,
-                    country: rawRow.country ?? rawRow.Country,
-                    otherCountriesCount: rawRow.otherCountriesCount ?? rawRow.OtherCountriesCount,
+                    countries: rawRow.countries ?? rawRow.Countries ?? rawRow.country ?? rawRow.Country,
                     category: rawRow.category ?? rawRow.Category,
                     subCategories: rawRow.subCategories ?? rawRow.SubCategories,
                     price: rawRow.price ?? rawRow.Price,
                     contentWritingPrice: rawRow.contentWritingPrice ?? rawRow.ContentWritingPrice,
+                    linkInsertionPrice: rawRow.linkInsertionPrice ?? rawRow.LinkInsertionPrice,
                     turnaroundDays: rawRow.turnaroundDays ?? rawRow.TurnaroundDays,
                     maxLinksAllowed: rawRow.maxLinksAllowed ?? rawRow.MaxLinksAllowed,
                     linkType: rawRow.linkType ?? rawRow.LinkType,
-                    language: rawRow.language ?? rawRow.Language,
+                    languages: rawRow.languages ?? rawRow.Languages ?? rawRow.language ?? rawRow.Language,
                     mozDA: rawRow.mozDA ?? rawRow.MozDA,
                     ahrefsDR: rawRow.ahrefsDR ?? rawRow.AhrefsDR,
                     semrushAS: rawRow.semrushAS ?? rawRow.SemrushAS,
@@ -351,7 +504,11 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     noFollowedBacklinks: rawRow.noFollowedBacklinks ?? rawRow.NoFollowedBacklinks,
                     domainAge: rawRow.domainAge ?? rawRow.DomainAge,
                     totalDeals: rawRow.totalDeals ?? rawRow.TotalDeals,
-                    samplePostUrl: rawRow.samplePostUrl ?? rawRow.SamplePostUrl
+                    samplePostUrl: rawRow.samplePostUrl ?? rawRow.SamplePostUrl,
+                    description: rawRow.description ?? rawRow.Description,
+                    allowAdult: rawRow.allowAdult ?? rawRow.AllowAdult,
+                    allowGambling: rawRow.allowGambling ?? rawRow.AllowGambling,
+                    allowCasinoBetting: rawRow.allowCasinoBetting ?? rawRow.AllowCasinoBetting
                 };
 
                 // Skip completely blank rows
@@ -408,6 +565,8 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     return resolve({
                         totalRowsInCsv: rowNumber - 1,
                         successfullyInserted: 0,
+                        newWebsitesInserted: 0,
+                        competingListingsInserted: 0,
                         failedOrSkipped: parsingErrors.length,
                         errors: parsingErrors
                     });
@@ -416,27 +575,43 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                 try {
                     const domainList = rows.map((r) => r.domain);
 
-                    const [alreadyOwned, existingSlugDocs, approvedCategories] = await Promise.all([
-                        Website.find({
-                            sellerId,
-                            domain: { $in: domainList }
-                        })
-                            .select('domain')
-                            .lean(),
-                        Website.find({
-                            domain: { $in: domainList }
-                        })
-                            .select('slug')
-                            .lean(),
-                        Category.find({
-                            status: 'APPROVED',
-                            isActive: true
-                        })
-                            .select('name subCategories')
-                            .lean()
-                    ]);
+                    const [existingMasterDocs, approvedCategories, activeCountries, activeLanguages] =
+                        await Promise.all([
+                            Website.find({
+                                domain: { $in: domainList }
+                            })
+                                .select('_id domain slug sellerId status')
+                                .lean(),
+                            Category.find({
+                                status: 'APPROVED',
+                                isActive: true
+                            })
+                                .select('name subCategories')
+                                .lean(),
+                            Country.find({ isActive: true }).select('name').lean(),
+                            Language.find({ isActive: true }).select('name').lean()
+                        ]);
 
-                    // Build fast O(1) lookup map for all approved categories & subcategories
+                    const existingMasterWebsiteIds = existingMasterDocs.map((w) => w._id);
+                    const sellerExistingListings =
+                        existingMasterWebsiteIds.length > 0
+                            ? await WebsiteListing.find({
+                                  sellerId,
+                                  websiteId: { $in: existingMasterWebsiteIds }
+                              })
+                                  .select('websiteId')
+                                  .lean()
+                            : [];
+
+                    const sellerExistingListingWebsiteIdSet = new Set(
+                        sellerExistingListings.map((l) => String(l.websiteId))
+                    );
+
+                    const existingMasterByDomainMap = new Map(
+                        existingMasterDocs.map((w) => [w.domain, w])
+                    );
+
+                    // Build fast O(1) lookup maps for categories, countries, and languages
                     const approvedCategoryMap = new Map();
                     for (const catDoc of approvedCategories) {
                         const subMap = new Map(
@@ -450,22 +625,134 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                         });
                     }
 
-                    const alreadyOwnedSet = new Set(alreadyOwned.map((w) => w.domain));
-                    const validRows = [];
+                    const activeCountryMap = new Map(
+                        activeCountries.map((doc) => [doc.name.trim().toLowerCase(), doc.name])
+                    );
+                    const activeLanguageMap = new Map(
+                        activeLanguages.map((doc) => [doc.name.trim().toLowerCase(), doc.name])
+                    );
+
+                    const validNewWebsites = [];
+                    const validCompetingListings = [];
                     const seenInCurrentBatch = new Set();
-                    const reservedSlugs = new Set(existingSlugDocs.map((w) => w.slug));
+                    const reservedSlugs = new Set(existingMasterDocs.map((w) => w.slug));
 
                     for (const row of rows) {
-                        const { _rowNumber, ...cleanRowData } = row;
+                        const { _rowNumber, countries: rawCountries, ...cleanRowData } = row;
                         const rowErrors = {};
 
-                        if (alreadyOwnedSet.has(cleanRowData.domain)) {
-                            rowErrors.domain = 'You have already listed this domain previously';
-                        } else if (seenInCurrentBatch.has(cleanRowData.domain)) {
-                            rowErrors.domain = 'Duplicate entry inside the same CSV';
+                        if (seenInCurrentBatch.has(cleanRowData.domain)) {
+                            rowErrors.domain = 'Duplicate domain entry inside the same CSV file.';
+                            parsingErrors.push({
+                                row: _rowNumber,
+                                domain: cleanRowData.domain,
+                                errors: rowErrors
+                            });
+                            continue;
                         }
 
-                        // Validate dynamic category & subcategories
+                        const existingMaster = existingMasterByDomainMap.get(cleanRowData.domain);
+
+                        // CASE 2 & CASE 3: Domain already exists on the platform
+                        if (existingMaster) {
+                            // Case 3A: Already registered by the SAME seller as primary website
+                            if (String(existingMaster.sellerId) === String(sellerId)) {
+                                parsingErrors.push({
+                                    row: _rowNumber,
+                                    domain: cleanRowData.domain,
+                                    errors: {
+                                        domain: 'You have already registered this domain/website.'
+                                    }
+                                });
+                                continue;
+                            }
+
+                            // Case 3B: Already proposed/listed by the SAME seller as a competing listing
+                            if (sellerExistingListingWebsiteIdSet.has(String(existingMaster._id))) {
+                                parsingErrors.push({
+                                    row: _rowNumber,
+                                    domain: cleanRowData.domain,
+                                    errors: {
+                                        domain: 'You have already submitted a competing listing for this website.'
+                                    }
+                                });
+                                continue;
+                            }
+
+                            if (existingMaster.status === 'REJECTED' || existingMaster.status === 'SUSPENDED') {
+                                parsingErrors.push({
+                                    row: _rowNumber,
+                                    domain: cleanRowData.domain,
+                                    errors: {
+                                        domain: `Cannot submit a competing listing because '${cleanRowData.domain}' is currently ${existingMaster.status.toLowerCase()}.`
+                                    }
+                                });
+                                continue;
+                            }
+
+                            // Case 2: Valid competing offer on another seller's existing domain
+                            seenInCurrentBatch.add(cleanRowData.domain);
+                            validCompetingListings.push({
+                                websiteId: existingMaster._id,
+                                sellerId,
+                                price: cleanRowData.price,
+                                contentWritingPrice: cleanRowData.contentWritingPrice ?? 0,
+                                linkInsertionPrice: cleanRowData.linkInsertionPrice ?? null,
+                                turnaroundDays: cleanRowData.turnaroundDays ?? 3,
+                                maxLinksAllowed: cleanRowData.maxLinksAllowed ?? 2,
+                                linkType: cleanRowData.linkType ?? 'DoFollow',
+                                samplePostUrl: cleanRowData.samplePostUrl ?? null,
+                                description: cleanRowData.description ?? null,
+                                allowAdult: cleanRowData.allowAdult ?? false,
+                                allowGambling: cleanRowData.allowGambling ?? false,
+                                allowCasinoBetting: cleanRowData.allowCasinoBetting ?? false,
+                                isVerified: false,
+                                status: 'PENDING_VERIFICATION'
+                            });
+                            continue;
+                        }
+
+                        // CASE 1: Brand new domain -> Validate master website attributes and insert into Website
+                        const normalizedCountries = [];
+                        const invalidCountries = [];
+                        for (const cName of rawCountries) {
+                            const matchedCountry = activeCountryMap.get(cName.trim().toLowerCase());
+                            if (matchedCountry) {
+                                if (!normalizedCountries.includes(matchedCountry)) {
+                                    normalizedCountries.push(matchedCountry);
+                                }
+                            } else {
+                                invalidCountries.push(cName);
+                            }
+                        }
+
+                        if (invalidCountries.length > 0) {
+                            rowErrors.countries = `Invalid or inactive country/countries: ${invalidCountries.join(', ')}`;
+                        } else {
+                            cleanRowData.country = normalizedCountries[0];
+                            cleanRowData.otherCountries = normalizedCountries.slice(1);
+                            cleanRowData.otherCountriesCount = cleanRowData.otherCountries.length;
+                        }
+
+                        const normalizedLanguages = [];
+                        const invalidLanguages = [];
+                        for (const lName of cleanRowData.languages) {
+                            const matchedLanguage = activeLanguageMap.get(lName.trim().toLowerCase());
+                            if (matchedLanguage) {
+                                if (!normalizedLanguages.includes(matchedLanguage)) {
+                                    normalizedLanguages.push(matchedLanguage);
+                                }
+                            } else {
+                                invalidLanguages.push(lName);
+                            }
+                        }
+
+                        if (invalidLanguages.length > 0) {
+                            rowErrors.languages = `Invalid or inactive language(s): ${invalidLanguages.join(', ')}`;
+                        } else {
+                            cleanRowData.languages = normalizedLanguages;
+                        }
+
                         const catEntry = approvedCategoryMap.get(cleanRowData.category.trim().toLowerCase());
                         if (!catEntry) {
                             rowErrors.category = `Category '${cleanRowData.category}' is invalid or not approved`;
@@ -504,19 +791,30 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                                 cleanRowData.domain,
                                 reservedSlugs
                             );
-                            validRows.push(cleanRowData);
+                            validNewWebsites.push(cleanRowData);
                         }
                     }
 
-                    let insertedCount = 0;
-                    if (validRows.length > 0) {
-                        const result = await Website.insertMany(validRows, { ordered: false });
-                        insertedCount = result.length;
+                    let newWebsitesInserted = 0;
+                    let competingListingsInserted = 0;
+
+                    if (validNewWebsites.length > 0) {
+                        const websiteRes = await Website.insertMany(validNewWebsites, { ordered: false });
+                        newWebsitesInserted = websiteRes.length;
+                    }
+
+                    if (validCompetingListings.length > 0) {
+                        const listingRes = await WebsiteListing.insertMany(validCompetingListings, {
+                            ordered: false
+                        });
+                        competingListingsInserted = listingRes.length;
                     }
 
                     return resolve({
                         totalRowsInCsv: rowNumber - 1,
-                        successfullyInserted: insertedCount,
+                        successfullyInserted: newWebsitesInserted + competingListingsInserted,
+                        newWebsitesInserted,
+                        competingListingsInserted,
                         failedOrSkipped: parsingErrors.length,
                         errors: parsingErrors
                     });
@@ -524,6 +822,8 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     return resolve({
                         totalRowsInCsv: rowNumber - 1,
                         successfullyInserted: dbErr.result?.nInserted || 0,
+                        newWebsitesInserted: 0,
+                        competingListingsInserted: 0,
                         failedOrSkipped: parsingErrors.length + (dbErr.writeErrors?.length || 0),
                         errors: parsingErrors
                     });
@@ -538,13 +838,19 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
     });
 };
 
-const getSellerWebsitesList = async (sellerId, { page = 1, limit = 10, status, category, subCategory, country, search }) => {
+const getSellerWebsitesList = async (sellerId, { page = 1, limit = 10, status, category, subCategory, country, language, search }) => {
     const filter = { sellerId };
 
     if (status) filter.status = status;
     if (category && category !== 'All') filter.category = category;
     if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
-    if (country) filter.country = country;
+    if (country) {
+        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
+        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
+    }
+    if (language) {
+        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
+    }
     if (search) {
         filter.domain = { $regex: escapeRegex(search), $options: 'i' };
     }
@@ -552,7 +858,12 @@ const getSellerWebsitesList = async (sellerId, { page = 1, limit = 10, status, c
     const skip = (page - 1) * limit;
 
     const [websites, total] = await Promise.all([
-        Website.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+        Website.find(filter)
+            .select('-isInhouse -showOnLandingPage -thumbnail -__v')
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
         Website.countDocuments(filter)
     ]);
 
@@ -567,22 +878,176 @@ const getSellerWebsitesList = async (sellerId, { page = 1, limit = 10, status, c
     };
 };
 
-const getPublicMarketplaceList = async ({ page = 1, limit = 10, category, subCategory, country, search }) => {
-    const activeSellerIds = await User.find({
-        role: 'SELLER',
+// Public Marketplace (Includes both Seller & Admin In-House websites, EXCLUDES thumbnail image)
+const getPublicMarketplaceList = async ({
+    page = 1,
+    limit = 10,
+    category,
+    subCategory,
+    country,
+    language,
+    isInhouse,
+    showOnLandingPage,
+    allowAdult,
+    allowGambling,
+    allowCasinoBetting,
+    search
+}) => {
+    const activeOwnerIds = await User.find({
+        role: { $in: ['SELLER', 'ADMIN'] },
         status: 'ACTIVE',
         isDeleted: { $ne: true }
     }).distinct('_id');
 
     const filter = {
-        sellerId: { $in: activeSellerIds },
+        sellerId: { $in: activeOwnerIds },
         status: 'ACTIVE',
         isVerified: true
     };
 
     if (category && category !== 'All') filter.category = category;
     if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
-    if (country) filter.country = country;
+    if (country) {
+        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
+        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
+    }
+    if (language) {
+        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
+    }
+    if (typeof isInhouse === 'boolean') {
+        filter.isInhouse = isInhouse;
+    }
+    if (typeof showOnLandingPage === 'boolean') {
+        filter.showOnLandingPage = showOnLandingPage;
+    }
+    if (typeof allowAdult === 'boolean') {
+        filter.allowAdult = allowAdult;
+    }
+    if (typeof allowGambling === 'boolean') {
+        filter.allowGambling = allowGambling;
+    }
+    if (typeof allowCasinoBetting === 'boolean') {
+        filter.allowCasinoBetting = allowCasinoBetting;
+    }
+    if (search) {
+        filter.domain = { $regex: escapeRegex(search), $options: 'i' };
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [websites, total] = await Promise.all([
+        Website.find(filter)
+            .select(
+                '-sellerId -thumbnail -showOnLandingPage -isVerified -status -verifiedAt -adminReviewNotes -createdAt -updatedAt -__v'
+            )
+            .sort({ totalDeals: -1, ahrefsDR: -1, createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+        Website.countDocuments(filter)
+    ]);
+
+    // Attach active competing listing counts & lowest starting price per website
+    const websiteIds = websites.map((w) => w._id);
+    const activeListingsStats =
+        websiteIds.length > 0
+            ? await WebsiteListing.aggregate([
+                  {
+                      $match: {
+                          websiteId: { $in: websiteIds },
+                          sellerId: { $in: activeOwnerIds },
+                          status: 'ACTIVE',
+                          isVerified: true
+                      }
+                  },
+                  {
+                      $group: {
+                          _id: '$websiteId',
+                          competingListingsCount: { $sum: 1 },
+                          lowestCompetingPrice: { $min: '$price' }
+                      }
+                  }
+              ])
+            : [];
+
+    const statsByWebsiteId = new Map(
+        activeListingsStats.map((stat) => [String(stat._id), stat])
+    );
+
+    const enrichedWebsites = websites.map((site) => {
+        const stat = statsByWebsiteId.get(String(site._id));
+        const competingListingsCount = stat ? stat.competingListingsCount : 0;
+        const startingPrice = stat
+            ? Math.min(site.price, stat.lowestCompetingPrice)
+            : site.price;
+
+        return {
+            ...site,
+            competingListingsCount,
+            totalSellersCount: 1 + competingListingsCount,
+            startingPrice
+        };
+    });
+
+    return {
+        websites: enrichedWebsites,
+        pagination: {
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit)
+        }
+    };
+};
+
+// Public In-House Websites (Includes thumbnail image + supports ?showOnLandingPage=true filter)
+const getPublicInhouseWebsitesList = async ({
+    page = 1,
+    limit = 10,
+    category,
+    subCategory,
+    country,
+    language,
+    showOnLandingPage,
+    allowAdult,
+    allowGambling,
+    allowCasinoBetting,
+    search
+}) => {
+    const activeOwnerIds = await User.find({
+        role: { $in: ['SELLER', 'ADMIN'] },
+        status: 'ACTIVE',
+        isDeleted: { $ne: true }
+    }).distinct('_id');
+
+    const filter = {
+        sellerId: { $in: activeOwnerIds },
+        isInhouse: true,
+        status: 'ACTIVE',
+        isVerified: true
+    };
+
+    if (typeof showOnLandingPage === 'boolean') {
+        filter.showOnLandingPage = showOnLandingPage;
+    }
+    if (category && category !== 'All') filter.category = category;
+    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    if (country) {
+        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
+        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
+    }
+    if (language) {
+        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
+    }
+    if (typeof allowAdult === 'boolean') {
+        filter.allowAdult = allowAdult;
+    }
+    if (typeof allowGambling === 'boolean') {
+        filter.allowGambling = allowGambling;
+    }
+    if (typeof allowCasinoBetting === 'boolean') {
+        filter.allowCasinoBetting = allowCasinoBetting;
+    }
     if (search) {
         filter.domain = { $regex: escapeRegex(search), $options: 'i' };
     }
@@ -610,14 +1075,50 @@ const getPublicMarketplaceList = async ({ page = 1, limit = 10, category, subCat
     };
 };
 
-const getAdminWebsitesList = async ({ page = 1, limit = 10, status, sellerId, category, subCategory, country, search }) => {
+const getAdminWebsitesList = async ({
+    page = 1,
+    limit = 10,
+    status,
+    sellerId,
+    category,
+    subCategory,
+    country,
+    language,
+    isInhouse,
+    showOnLandingPage,
+    allowAdult,
+    allowGambling,
+    allowCasinoBetting,
+    search
+}) => {
     const filter = {};
 
     if (status) filter.status = status;
     if (sellerId) filter.sellerId = sellerId;
     if (category && category !== 'All') filter.category = category;
     if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
-    if (country) filter.country = country;
+    if (country) {
+        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
+        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
+    }
+    if (language) {
+        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
+    }
+    if (typeof isInhouse === 'boolean') {
+        filter.isInhouse = isInhouse;
+    }
+    if (typeof showOnLandingPage === 'boolean') {
+        filter.showOnLandingPage = showOnLandingPage;
+    }
+    if (typeof allowAdult === 'boolean') {
+        filter.allowAdult = allowAdult;
+    }
+    if (typeof allowGambling === 'boolean') {
+        filter.allowGambling = allowGambling;
+    }
+    if (typeof allowCasinoBetting === 'boolean') {
+        filter.allowCasinoBetting = allowCasinoBetting;
+    }
     if (search) {
         filter.domain = { $regex: escapeRegex(search), $options: 'i' };
     }
@@ -688,7 +1189,7 @@ const reviewAndVerifyWebsite = async (identifier, reviewData) => {
         website.subCategories = normalizedCategory.subCategories;
     }
 
-    // GUARDRAIL: Website ko ACTIVE karne se pehle ensure karo ki uski Category & SubCategories APPROVED hon
+    // GUARDRAIL: Ensure Category & SubCategories are APPROVED before activating the website
     if (status === 'ACTIVE') {
         try {
             const verifiedCat = await validateAndNormalizeCategoryData(
@@ -735,11 +1236,13 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         status: 'ACTIVE',
         isVerified: true
     })
-        .select('-adminReviewNotes -__v -isVerified -status -verifiedAt -createdAt -updatedAt')
+        .select(
+            '-thumbnail -showOnLandingPage -adminReviewNotes -__v -isVerified -status -verifiedAt -createdAt -updatedAt'
+        )
         .populate('sellerId', 'name status isDeleted')
         .lean();
 
-    // Agar website nahi mili ya seller deleted/inactive ho gaya hai
+    // If website is not found or primary seller is deleted/inactive
     if (
         !website ||
         !website.sellerId ||
@@ -749,7 +1252,38 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         throw ApiError(404, 'Website not found or currently unavailable');
     }
 
-    // Seller ki sensitive info hata kar clean object return karo
+    // Fetch all verified & active competing seller listings sorted by price ascending
+    const rawCompetingListings = await WebsiteListing.find({
+        websiteId: website._id,
+        status: 'ACTIVE',
+        isVerified: true
+    })
+        .select('-adminReviewNotes -__v -isVerified -status -verifiedAt -updatedAt')
+        .populate('sellerId', 'name status isDeleted')
+        .sort({ price: 1, createdAt: 1 })
+        .lean();
+
+    const competingListings = rawCompetingListings
+        .filter(
+            (item) =>
+                item.sellerId &&
+                !item.sellerId.isDeleted &&
+                item.sellerId.status === 'ACTIVE'
+        )
+        .map((item) => {
+            const { sellerId: competingSeller, ...offerDetails } = item;
+            return {
+                ...offerDetails,
+                seller: {
+                    _id: competingSeller._id,
+                    name: competingSeller.name
+                }
+            };
+        });
+
+    const allPrices = [website.price, ...competingListings.map((l) => l.price)];
+    const startingPrice = Math.min(...allPrices);
+
     const { sellerId, ...websiteDetails } = website;
 
     return {
@@ -757,7 +1291,11 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         seller: {
             _id: sellerId._id,
             name: sellerId.name
-        }
+        },
+        competingListingsCount: competingListings.length,
+        totalSellersCount: 1 + competingListings.length,
+        startingPrice,
+        listings: competingListings
     };
 };
 
@@ -793,10 +1331,22 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
             resolvedCategory.categoryApproval.hasPendingSubCategories;
     }
 
-    const { isCustomCategory, ...cleanUpdateData } = updateData;
+    const { isCustomCategory, countries, languages, ...cleanUpdateData } = updateData;
+
+    if (countries) {
+        const resolvedCountries = await validateAndNormalizeCountries(countries);
+        cleanUpdateData.country = resolvedCountries.country;
+        cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
+        cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
+    }
+
+    if (languages) {
+        cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
+    }
+
     Object.assign(website, cleanUpdateData);
 
-    // Agar REJECTED listing fix hui ho YA seller ne nayi PENDING custom category/subcategory daali ho -> re-verification ke liye bhejo
+    // Re-submit for verification if a REJECTED listing was fixed OR a new PENDING custom category/subcategory was added
     if (website.status === 'REJECTED' || hasPendingCategory) {
         website.status = 'PENDING_VERIFICATION';
         website.isVerified = false;
@@ -817,7 +1367,7 @@ const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
         ...query,
         sellerId
     })
-        .select('-__v')
+        .select('-isInhouse -showOnLandingPage -thumbnail -__v')
         .lean();
 
     if (!website) {
@@ -827,16 +1377,269 @@ const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
     return website;
 };
 
+// ============================================================================
+// ADMIN DEDICATED IN-HOUSE WEBSITES SERVICE FUNCTIONS (Cloudinary Image Lifecycle)
+// ============================================================================
+
+const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath) => {
+    const { domain } = validatedData;
+    const imageSource = localFilePath || validatedData.thumbnail;
+
+    const existingMasterWebsite = await Website.findOne({ domain }).select('_id domain').lean();
+    if (existingMasterWebsite) {
+        removeLocalFile(localFilePath);
+        throw ApiError(409, `Domain '${domain}' is already registered on the marketplace.`, [
+            { field: 'domain', message: `Domain '${domain}' already exists.` }
+        ]);
+    }
+
+    let resolvedCountries;
+    let normalizedLanguages;
+    let resolvedCategory;
+
+    try {
+        [resolvedCountries, normalizedLanguages, resolvedCategory] = await Promise.all([
+            validateAndNormalizeCountries(validatedData.countries),
+            validateAndNormalizeLanguages(validatedData.languages),
+            validateAndNormalizeCategoryData(validatedData.category, validatedData.subCategories)
+        ]);
+    } catch (err) {
+        removeLocalFile(localFilePath);
+        throw err;
+    }
+
+    let thumbnailUrl = null;
+    if (imageSource) {
+        thumbnailUrl = await uploadOnCloudinary(imageSource, INHOUSE_CLOUDINARY_FOLDER);
+        if (!thumbnailUrl) {
+            throw ApiError(400, 'Failed to process or upload thumbnail image to Cloudinary');
+        }
+    }
+
+    const slug = await generateDomainSlug(Website, domain);
+
+    try {
+        const inhouseWebsite = await Website.create({
+            sellerId: adminId,
+            domain,
+            slug,
+            country: resolvedCountries.country,
+            otherCountries: resolvedCountries.otherCountries,
+            otherCountriesCount: resolvedCountries.otherCountriesCount,
+            category: resolvedCategory.category,
+            subCategories: resolvedCategory.subCategories,
+            languages: normalizedLanguages,
+
+            // Commercial Details & Pitch
+            price: validatedData.price,
+            contentWritingPrice: validatedData.contentWritingPrice ?? 0,
+            linkInsertionPrice: validatedData.linkInsertionPrice ?? null,
+            turnaroundDays: validatedData.turnaroundDays ?? 3,
+            maxLinksAllowed: validatedData.maxLinksAllowed ?? 2,
+            linkType: validatedData.linkType ?? 'DoFollow',
+            samplePostUrl: validatedData.samplePostUrl ?? null,
+            description: validatedData.description ?? null,
+
+            // In-House & Landing Page Showcase Flags + Cloudinary Image
+            thumbnail: thumbnailUrl,
+            isInhouse: true,
+            showOnLandingPage: validatedData.showOnLandingPage ?? false,
+
+            // Restricted Niche Acceptance Flags
+            allowAdult: validatedData.allowAdult ?? false,
+            allowGambling: validatedData.allowGambling ?? false,
+            allowCasinoBetting: validatedData.allowCasinoBetting ?? false,
+
+            // SEO Metrics & Traffic
+            mozDA: validatedData.mozDA ?? null,
+            ahrefsDR: validatedData.ahrefsDR ?? null,
+            semrushAS: validatedData.semrushAS ?? null,
+            monthlyTraffic: validatedData.monthlyTraffic ?? null,
+            semrushTraffic: validatedData.semrushTraffic ?? null,
+            ahrefsTraffic: validatedData.ahrefsTraffic ?? null,
+            followedBacklinks: validatedData.followedBacklinks ?? null,
+            noFollowedBacklinks: validatedData.noFollowedBacklinks ?? null,
+            domainAge: validatedData.domainAge ?? null,
+            totalDeals: validatedData.totalDeals ?? 0,
+
+            // Directly Verified & Active on Creation
+            isVerified: true,
+            verifiedAt: new Date(),
+            status: 'ACTIVE'
+        });
+
+        return inhouseWebsite;
+    } catch (error) {
+        if (thumbnailUrl) {
+            await deleteFromCloudinary(thumbnailUrl);
+        }
+        throw error;
+    }
+};
+
+const getAdminInhouseWebsitesList = async ({
+    page = 1,
+    limit = 10,
+    status,
+    category,
+    subCategory,
+    country,
+    language,
+    showOnLandingPage,
+    allowAdult,
+    allowGambling,
+    allowCasinoBetting,
+    search
+}) => {
+    const filter = { isInhouse: true };
+
+    if (status) filter.status = status;
+    if (category && category !== 'All') filter.category = category;
+    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    if (country) {
+        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
+        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
+    }
+    if (language) {
+        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
+    }
+    if (typeof showOnLandingPage === 'boolean') {
+        filter.showOnLandingPage = showOnLandingPage;
+    }
+    if (typeof allowAdult === 'boolean') {
+        filter.allowAdult = allowAdult;
+    }
+    if (typeof allowGambling === 'boolean') {
+        filter.allowGambling = allowGambling;
+    }
+    if (typeof allowCasinoBetting === 'boolean') {
+        filter.allowCasinoBetting = allowCasinoBetting;
+    }
+    if (search) {
+        filter.domain = { $regex: escapeRegex(search), $options: 'i' };
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [websites, total] = await Promise.all([
+        Website.find(filter)
+            .populate('sellerId', 'name email role')
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+        Website.countDocuments(filter)
+    ]);
+
+    return {
+        websites,
+        pagination: {
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit)
+        }
+    };
+};
+
+const updateInhouseWebsiteByAdmin = async (identifier, updateData, localFilePath) => {
+    const existingWebsite = await Website.findOne({
+        ...buildWebsiteIdentifierQuery(identifier),
+        isInhouse: true
+    });
+
+    if (!existingWebsite) {
+        removeLocalFile(localFilePath);
+        throw ApiError(404, 'In-house website not found');
+    }
+
+    const { countries, languages, category, subCategories, ...cleanUpdateData } = updateData;
+
+    try {
+        if (category && subCategories) {
+            const normalizedCat = await validateAndNormalizeCategoryData(category, subCategories);
+            cleanUpdateData.category = normalizedCat.category;
+            cleanUpdateData.subCategories = normalizedCat.subCategories;
+        }
+
+        if (countries) {
+            const resolvedCountries = await validateAndNormalizeCountries(countries);
+            cleanUpdateData.country = resolvedCountries.country;
+            cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
+            cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
+        }
+
+        if (languages) {
+            cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
+        }
+    } catch (err) {
+        removeLocalFile(localFilePath);
+        throw err;
+    }
+
+    let newThumbnailUrl = null;
+    const newImageSource = localFilePath || cleanUpdateData.thumbnail;
+
+    if (newImageSource) {
+        newThumbnailUrl = await uploadOnCloudinary(newImageSource, INHOUSE_CLOUDINARY_FOLDER);
+        if (!newThumbnailUrl) {
+            throw ApiError(400, 'Failed to process or upload new thumbnail image to Cloudinary');
+        }
+        cleanUpdateData.thumbnail = newThumbnailUrl;
+    }
+
+    const oldThumbnailUrl = existingWebsite.thumbnail;
+
+    try {
+        Object.assign(existingWebsite, cleanUpdateData);
+        await existingWebsite.save();
+
+        if (newThumbnailUrl && oldThumbnailUrl) {
+            await deleteFromCloudinary(oldThumbnailUrl);
+        }
+
+        return existingWebsite;
+    } catch (error) {
+        if (newThumbnailUrl) {
+            await deleteFromCloudinary(newThumbnailUrl);
+        }
+        throw error;
+    }
+};
+
+const deleteInhouseWebsiteByAdmin = async (identifier) => {
+    const existingWebsite = await Website.findOne({
+        ...buildWebsiteIdentifierQuery(identifier),
+        isInhouse: true
+    });
+
+    if (!existingWebsite) {
+        throw ApiError(404, 'In-house website not found');
+    }
+
+    if (existingWebsite.thumbnail) {
+        await deleteFromCloudinary(existingWebsite.thumbnail);
+    }
+
+    await Website.findByIdAndDelete(existingWebsite._id);
+    return existingWebsite;
+};
+
 module.exports = {
     getDomainRegistrationHistory,
     addSingleWebsite,
     processBulkCsvUpload,
     getSellerWebsitesList,
     getPublicMarketplaceList,
+    getPublicInhouseWebsitesList,
     getAdminWebsitesList,
     getAdminWebsiteById,
     reviewAndVerifyWebsite,
     getPublicWebsiteDetailsById,
     updateSellerWebsiteById,
-    getSellerWebsiteDetailsById
+    getSellerWebsiteDetailsById,
+    createInhouseWebsiteByAdmin,
+    getAdminInhouseWebsitesList,
+    updateInhouseWebsiteByAdmin,
+    deleteInhouseWebsiteByAdmin
 };
