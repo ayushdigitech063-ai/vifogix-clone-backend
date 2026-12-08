@@ -3,7 +3,11 @@ const router = express.Router();
 
 // Controllers
 const { fetchFooter } = require('../controllers/admin/footer.controller');
-const { getMarketplaceListings, getPublicWebsiteDetails } = require('../controllers/seller/website.controller');
+const {
+    getMarketplaceListings,
+    getPublicWebsiteDetails,
+    getPublicInhouseWebsites
+} = require('../controllers/seller/website.controller');
 const {
     listPublicPackages,
     getPublicPackageDetails,
@@ -29,7 +33,8 @@ const validate = require('../middlewares/validate.middleware');
 const { prSlugParamSchema } = require('../validations/pressRelease.validation');
 const {
     listWebsitesQuerySchema,
-    websiteSlugParamSchema
+    websiteSlugParamSchema,
+    publicInhouseQuerySchema
 } = require('../validations/website.validation');
 const {
     packageSlugParamSchema,
@@ -42,6 +47,7 @@ router.get('/footer', fetchFooter);
 // 2. Public Website Marketplace
 router.get('/marketplace', validate(listWebsitesQuerySchema), getMarketplaceListings);
 router.get('/marketplace/:slug', validate(websiteSlugParamSchema), getPublicWebsiteDetails);
+router.get('/inhouse-websites', validate(publicInhouseQuerySchema), getPublicInhouseWebsites);
 
 // 3. Public SEO Packages & Live Add-On Price Calculator
 router.get('/packages', listPublicPackages);

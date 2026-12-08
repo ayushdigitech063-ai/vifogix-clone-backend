@@ -7,12 +7,17 @@ const {
     processBulkCsvUpload,
     getSellerWebsitesList,
     getPublicMarketplaceList,
+    getPublicInhouseWebsitesList,
     getAdminWebsitesList,
     getAdminWebsiteById,
     reviewAndVerifyWebsite,
     getPublicWebsiteDetailsById,
     updateSellerWebsiteById,
-    getSellerWebsiteDetailsById
+    getSellerWebsiteDetailsById,
+    createInhouseWebsiteByAdmin,
+    getAdminInhouseWebsitesList,
+    updateInhouseWebsiteByAdmin,
+    deleteInhouseWebsiteByAdmin
 } = require('../../services/website.service');
 
 const getMainCategories = asyncHandler(async (req, res) => {
@@ -114,6 +119,17 @@ const getMarketplaceListings = asyncHandler(async (req, res) => {
     });
 });
 
+const getPublicInhouseWebsites = asyncHandler(async (req, res) => {
+    const data = await getPublicInhouseWebsitesList(req.query);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'In-house websites fetched successfully',
+        data
+    });
+});
+
 const getAllWebsitesForAdmin = asyncHandler(async (req, res) => {
     const data = await getAdminWebsitesList(req.query);
 
@@ -205,6 +221,66 @@ const getMyWebsiteDetails = asyncHandler(async (req, res) => {
     });
 });
 
+// ============================================================================
+// ADMIN DEDICATED IN-HOUSE WEBSITE CONTROLLERS
+// ============================================================================
+
+const createInhouseWebsite = asyncHandler(async (req, res) => {
+    if (!req.user?._id) {
+        throw ApiError(401, 'Unauthorized admin access');
+    }
+
+    const website = await createInhouseWebsiteByAdmin(
+        req.user._id,
+        req.body,
+        req.file?.path
+    );
+
+    return res.status(201).json({
+        success: true,
+        statusCode: 201,
+        message: 'In-house website created and published successfully',
+        data: { website }
+    });
+});
+
+const getAdminInhouseWebsites = asyncHandler(async (req, res) => {
+    const data = await getAdminInhouseWebsitesList(req.query);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Admin in-house websites fetched successfully',
+        data
+    });
+});
+
+const updateInhouseWebsite = asyncHandler(async (req, res) => {
+    const website = await updateInhouseWebsiteByAdmin(
+        req.params.slug || req.params.websiteId,
+        req.body,
+        req.file?.path
+    );
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'In-house website updated successfully',
+        data: { website }
+    });
+});
+
+const deleteInhouseWebsite = asyncHandler(async (req, res) => {
+    await deleteInhouseWebsiteByAdmin(req.params.slug || req.params.websiteId);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'In-house website and its cloud image deleted successfully',
+        data: {}
+    });
+});
+
 module.exports = {
     getMainCategories,
     getSubCategoriesByCategory,
@@ -213,10 +289,15 @@ module.exports = {
     uploadBulkCsvListings,
     getMyListings,
     getMarketplaceListings,
+    getPublicInhouseWebsites,
     getAllWebsitesForAdmin,
     getWebsiteDetailsForAdmin,
     updateWebsiteVerificationStatus,
     getPublicWebsiteDetails,
     updateMyListing,
-    getMyWebsiteDetails
+    getMyWebsiteDetails,
+    createInhouseWebsite,
+    getAdminInhouseWebsites,
+    updateInhouseWebsite,
+    deleteInhouseWebsite
 };

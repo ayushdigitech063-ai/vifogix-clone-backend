@@ -11,6 +11,7 @@ const websiteSchema = new mongoose.Schema(
         domain: {
             type: String,
             required: true,
+            unique: true,
             lowercase: true,
             trim: true,
             index: true
@@ -42,27 +43,39 @@ const websiteSchema = new mongoose.Schema(
         },
         country: {
             type: String,
-            required: [true, 'Country is required'],
-            trim: true
+            required: [true, 'Primary country is required'],
+            trim: true,
+            index: true
         },
-        // UI me "Country: United States +4 Others" dikhane ke liye
+        otherCountries: {
+            type: [String],
+            default: [],
+            index: true
+        },
+        // Auto-calculated from otherCountries.length for UI display (e.g., "United States +4 Others")
         otherCountriesCount: {
             type: Number,
             default: 0,
             min: 0
         },
-        language: {
-            type: String,
-            default: 'English',
-            trim: true
+        languages: {
+            type: [String],
+            required: [true, 'At least one language is required'],
+            validate: {
+                validator: function (arr) {
+                    return Array.isArray(arr) && arr.length >= 1;
+                },
+                message: 'Please select at least 1 language'
+            },
+            index: true
         },
 
-        // --- SEO Metrics (Missing hone par null store honge) ---
+        // --- SEO Metrics (Stored as null when missing) ---
         mozDA: { type: Number, default: null, min: 0, max: 100 },
         ahrefsDR: { type: Number, default: null, min: 0, max: 100 },
         semrushAS: { type: Number, default: null, min: 0, max: 100 },
 
-        // Existing field + Semrush & Ahrefs split traffic for UI
+        // Existing traffic field + Semrush & Ahrefs split traffic for UI
         monthlyTraffic: { type: String, default: null },
         semrushTraffic: { type: String, default: null }, // e.g., "120.8M"
         ahrefsTraffic: { type: String, default: null },  // e.g., "75.9M"
@@ -78,6 +91,7 @@ const websiteSchema = new mongoose.Schema(
             min: 0
         },
 
+        // --- Primary Seller Commercial Terms & Pitch ---
         price: {
             type: Number,
             required: true,
@@ -88,6 +102,11 @@ const websiteSchema = new mongoose.Schema(
             type: Number,
             default: 0,
             min: 0
+        },
+        linkInsertionPrice: {
+            type: Number,
+            default: null,
+            min: [0, 'Link insertion price cannot be negative']
         },
         turnaroundDays: {
             type: Number,
@@ -111,8 +130,30 @@ const websiteSchema = new mongoose.Schema(
             default: null,
             trim: true
         },
+        description: {
+            type: String,
+            default: null,
+            trim: true,
+            maxlength: [1000, 'Description cannot exceed 1000 characters']
+        },
+        // --- Restricted Niche Acceptance Flags (Default false = Not Allowed) ---
+        allowAdult: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        allowGambling: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        allowCasinoBetting: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
 
-        /* --- HOLD: Admin-Controlled Image, In-House & Landing Page Flags ---
+        // --- Admin-Controlled Image, In-House & Landing Page Flags ---
         thumbnail: {
             type: String,
             default: null,
@@ -128,7 +169,6 @@ const websiteSchema = new mongoose.Schema(
             default: false,
             index: true
         },
-        ------------------------------------------------------------------- */
 
         // --- Verification & Admin Status ---
         isVerified: {
@@ -154,12 +194,10 @@ const websiteSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-websiteSchema.index({ sellerId: 1, domain: 1 }, { unique: true });
-
+// Marketplace filtering compound index
 websiteSchema.index({ status: 1, category: 1, subCategories: 1, price: 1 });
 
-/* --- HOLD: In-House & Landing Page Compound Index ---
+// In-House & Landing Page compound index
 websiteSchema.index({ status: 1, isInhouse: 1, showOnLandingPage: 1, createdAt: -1 });
------------------------------------------------------- */
 
 module.exports = mongoose.models.Website || mongoose.model('Website', websiteSchema);
