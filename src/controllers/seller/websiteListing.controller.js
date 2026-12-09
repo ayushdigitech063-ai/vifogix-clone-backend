@@ -13,7 +13,7 @@ const submitWebsiteListing = asyncHandler(async (req, res) => {
     return res
         .status(201)
         .json(
-            new ApiResponse(
+             ApiResponse(
                 201,
                 result,
                 'Competing website listing submitted successfully and is pending admin verification'
@@ -30,7 +30,7 @@ const getMyWebsiteListings = asyncHandler(async (req, res) => {
 
     return res
         .status(200)
-        .json(new ApiResponse(200, result, 'Your website listings fetched successfully'));
+        .json( ApiResponse(200, result, 'Your website listings fetched successfully'));
 });
 
 // Seller: Get single competing listing details
@@ -42,7 +42,7 @@ const getMyWebsiteListingById = asyncHandler(async (req, res) => {
 
     return res
         .status(200)
-        .json(new ApiResponse(200, { listing }, 'Website listing details fetched successfully'));
+        .json( ApiResponse(200, { listing }, 'Website listing details fetched successfully'));
 });
 
 // Seller: Update own competing listing
@@ -55,7 +55,7 @@ const updateMyWebsiteListing = asyncHandler(async (req, res) => {
 
     return res
         .status(200)
-        .json(new ApiResponse(200, { listing }, 'Website listing updated successfully'));
+        .json( ApiResponse(200, { listing }, 'Website listing updated successfully'));
 });
 
 // Admin: Get all competing listings
@@ -64,7 +64,7 @@ const adminGetWebsiteListings = asyncHandler(async (req, res) => {
 
     return res
         .status(200)
-        .json(new ApiResponse(200, result, 'Website listings fetched successfully'));
+        .json( ApiResponse(200, result, 'Website listings fetched successfully'));
 });
 
 // Admin: Review / verify competing listing
@@ -77,7 +77,7 @@ const adminReviewWebsiteListing = asyncHandler(async (req, res) => {
     return res
         .status(200)
         .json(
-            new ApiResponse(
+             ApiResponse(
                 200,
                 { listing },
                 `Website listing status updated to ${listing.status}`

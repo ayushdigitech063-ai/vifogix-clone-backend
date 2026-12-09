@@ -56,6 +56,27 @@ const cleanCsvIssueMessage = (field, rawMessage = '') => {
     return rawMessage;
 };
 
+// Reusable Helper: Apply nested categories + subCategories filter ($elemMatch when both provided)
+const applyCategoryAndSubCategoryFilter = (filter, category, subCategory) => {
+    const hasCategory = category && category !== 'All';
+    const hasSubCategory = subCategory && subCategory !== 'All';
+
+    if (hasCategory && hasSubCategory) {
+        filter.categories = {
+            $elemMatch: {
+                category: { $regex: new RegExp(`^${escapeRegex(category)}$`, 'i') },
+                subCategories: { $regex: new RegExp(`^${escapeRegex(subCategory)}$`, 'i') }
+            }
+        };
+    } else if (hasCategory) {
+        filter['categories.category'] = { $regex: new RegExp(`^${escapeRegex(category)}$`, 'i') };
+    } else if (hasSubCategory) {
+        filter['categories.subCategories'] = {
+            $regex: new RegExp(`^${escapeRegex(subCategory)}$`, 'i')
+        };
+    }
+};
+
 // MASTER Validator & Splitter for Countries (First item = Primary Country, rest = otherCountries)
 const validateAndNormalizeCountries = async (countries = []) => {
     const activeCountryDocs = await Country.find({ isActive: true }).select('name').lean();
@@ -135,7 +156,7 @@ const validateAndNormalizeLanguages = async (languages = []) => {
     return normalizedLanguages;
 };
 
-// STRICT Validator (Used for Bulk CSV Upload & Admin Website Activation Guard)
+// STRICT Single-Group Validator
 const validateAndNormalizeCategoryData = async (categoryName, subCategories = []) => {
     const cleanCat = String(categoryName || '').trim();
 
@@ -149,7 +170,7 @@ const validateAndNormalizeCategoryData = async (categoryName, subCategories = []
 
     if (!categoryDoc) {
         throw ApiError(400, `Category '${categoryName}' is invalid or not approved yet.`, [
-            { field: 'category', message: `Category '${categoryName}' is invalid or not approved yet.` }
+            { field: 'categories', message: `Category '${categoryName}' is invalid or not approved yet.` }
         ]);
     }
 
@@ -175,12 +196,12 @@ const validateAndNormalizeCategoryData = async (categoryName, subCategories = []
 
     if (invalidSubCategories.length > 0) {
         const msg = `Invalid or unapproved subcategories for '${categoryDoc.name}': ${invalidSubCategories.join(', ')}`;
-        throw ApiError(400, msg, [{ field: 'subCategories', message: msg }]);
+        throw ApiError(400, msg, [{ field: 'categories', message: msg }]);
     }
 
     if (normalizedSubCategories.length === 0) {
-        throw ApiError(400, 'Please select at least 1 approved subcategory', [
-            { field: 'subCategories', message: 'Please select at least 1 approved subcategory' }
+        throw ApiError(400, `Please select at least 1 approved subcategory for '${categoryDoc.name}'`, [
+            { field: 'categories', message: `Please select at least 1 approved subcategory for '${categoryDoc.name}'` }
         ]);
     }
 
@@ -190,7 +211,22 @@ const validateAndNormalizeCategoryData = async (categoryName, subCategories = []
     };
 };
 
-// SMART Resolver (Used when Seller adds/updates a website with Approved OR Custom Category/SubCategories)
+// STRICT Multi-Group Validator (Used for Admin In-House & Admin Website Activation Guard)
+const validateAndNormalizeCategoryGroups = async (categoryGroups = []) => {
+    const normalizedGroups = [];
+
+    for (const group of categoryGroups) {
+        const validated = await validateAndNormalizeCategoryData(
+            group.category,
+            group.subCategories
+        );
+        normalizedGroups.push(validated);
+    }
+
+    return normalizedGroups;
+};
+
+// SMART Single-Group Resolver (Seller Approved OR Custom Category/SubCategories)
 const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCategories = []) => {
     const cleanCatName = String(categoryName || '').trim();
 
@@ -204,13 +240,13 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
             throw ApiError(
                 400,
                 `Category '${existingCategory.name}' was rejected by admin. Please choose another or request a different category.`,
-                [{ field: 'category', message: `Category '${existingCategory.name}' was rejected by admin.` }]
+                [{ field: 'categories', message: `Category '${existingCategory.name}' was rejected by admin.` }]
             );
         }
 
         if (existingCategory.status === 'APPROVED' && !existingCategory.isActive) {
             throw ApiError(400, `Category '${existingCategory.name}' is currently inactive.`, [
-                { field: 'category', message: `Category '${existingCategory.name}' is currently inactive.` }
+                { field: 'categories', message: `Category '${existingCategory.name}' is currently inactive.` }
             ]);
         }
 
@@ -232,14 +268,14 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
                     throw ApiError(
                         400,
                         `Subcategory '${matchedSub.name}' under '${existingCategory.name}' was rejected by admin.`,
-                        [{ field: 'subCategories', message: `Subcategory '${matchedSub.name}' was rejected by admin.` }]
+                        [{ field: 'categories', message: `Subcategory '${matchedSub.name}' under '${existingCategory.name}' was rejected by admin.` }]
                     );
                 }
                 if (matchedSub.status === 'APPROVED' && !matchedSub.isActive) {
                     throw ApiError(
                         400,
                         `Subcategory '${matchedSub.name}' under '${existingCategory.name}' is currently inactive.`,
-                        [{ field: 'subCategories', message: `Subcategory '${matchedSub.name}' is currently inactive.` }]
+                        [{ field: 'categories', message: `Subcategory '${matchedSub.name}' under '${existingCategory.name}' is currently inactive.` }]
                     );
                 }
                 if (matchedSub.status === 'PENDING') {
@@ -313,9 +349,51 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
     };
 };
 
+// SMART Multi-Group Resolver (Iterates every { category, subCategories } group submitted by Seller)
+const resolveOrRequestCategoryGroupsForWebsite = async (sellerId, categoryGroups = []) => {
+    const resolvedCategories = [];
+    const approvalDetails = [];
+    let isNewCategoryRequested = false;
+    let hasPendingSubCategories = false;
+
+    for (const group of categoryGroups) {
+        const result = await resolveOrRequestCategoryForWebsite(
+            sellerId,
+            group.category,
+            group.subCategories
+        );
+
+        resolvedCategories.push({
+            category: result.category,
+            subCategories: result.subCategories
+        });
+
+        approvalDetails.push({
+            category: result.category,
+            ...result.categoryApproval
+        });
+
+        if (result.categoryApproval.isNewCategoryRequested) {
+            isNewCategoryRequested = true;
+        }
+        if (result.categoryApproval.hasPendingSubCategories) {
+            hasPendingSubCategories = true;
+        }
+    }
+
+    return {
+        categories: resolvedCategories,
+        categoryApproval: {
+            isNewCategoryRequested,
+            hasPendingSubCategories,
+            details: approvalDetails
+        }
+    };
+};
+
 const getDomainRegistrationHistory = async (domain) => {
     const masterWebsite = await Website.findOne({ domain })
-        .select('_id domain slug category subCategories mozDA ahrefsDR createdAt price isVerified status')
+        .select('_id domain slug categories mozDA ahrefsDR createdAt price isVerified status')
         .lean();
 
     if (!masterWebsite) {
@@ -362,8 +440,7 @@ const getDomainRegistrationHistory = async (domain) => {
             _id: masterWebsite._id,
             domain: masterWebsite.domain,
             slug: masterWebsite.slug,
-            category: masterWebsite.category,
-            subCategories: masterWebsite.subCategories,
+            categories: masterWebsite.categories,
             mozDA: masterWebsite.mozDA,
             ahrefsDR: masterWebsite.ahrefsDR,
             status: masterWebsite.status,
@@ -399,15 +476,11 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         );
     }
 
-    // Validate Countries (First = Primary, Rest = otherCountries) & Languages against Admin Master Collections
-    const [resolvedCountries, normalizedLanguages, resolvedCategory] = await Promise.all([
+    // Validate Countries (First = Primary, Rest = otherCountries), Languages & Multiple Category Groups
+    const [resolvedCountries, normalizedLanguages, resolvedCategoryGroups] = await Promise.all([
         validateAndNormalizeCountries(validatedData.countries),
         validateAndNormalizeLanguages(validatedData.languages),
-        resolveOrRequestCategoryForWebsite(
-            sellerId,
-            validatedData.category,
-            validatedData.subCategories
-        )
+        resolveOrRequestCategoryGroupsForWebsite(sellerId, validatedData.categories)
     ]);
 
     const slug = await generateDomainSlug(Website, domain);
@@ -419,8 +492,7 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         country: resolvedCountries.country,
         otherCountries: resolvedCountries.otherCountries,
         otherCountriesCount: resolvedCountries.otherCountriesCount,
-        category: resolvedCategory.category,
-        subCategories: resolvedCategory.subCategories,
+        categories: resolvedCategoryGroups.categories,
         languages: normalizedLanguages,
 
         // Commercial Details & Pitch
@@ -455,7 +527,7 @@ const addSingleWebsite = async (sellerId, validatedData) => {
 
     return {
         website: newWebsite,
-        categoryApproval: resolvedCategory.categoryApproval,
+        categoryApproval: resolvedCategoryGroups.categoryApproval,
         domainStats: {
             alreadyRegisteredCount: 0,
             message: 'Congratulations! You are the first seller to register this domain.'
@@ -482,11 +554,23 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     return;
                 }
 
+                // Support both new "categories" column ("Tech:SaaS,AI|Marketing:SEO") and legacy "category" + "subCategories" columns
+                const legacyCategory = rawRow.category ?? rawRow.Category;
+                const legacySubCategories = rawRow.subCategories ?? rawRow.SubCategories;
+                let categoriesInput = rawRow.categories ?? rawRow.Categories;
+                if (!categoriesInput && legacyCategory && legacySubCategories) {
+                    const subsComma = String(legacySubCategories)
+                        .split(/[|,]/)
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .join(',');
+                    categoriesInput = `${String(legacyCategory).trim()}:${subsComma}`;
+                }
+
                 const mappedInput = {
                     domain: rawRow.domain ?? rawRow.Domain,
                     countries: rawRow.countries ?? rawRow.Countries ?? rawRow.country ?? rawRow.Country,
-                    category: rawRow.category ?? rawRow.Category,
-                    subCategories: rawRow.subCategories ?? rawRow.SubCategories,
+                    categories: categoriesInput,
                     price: rawRow.price ?? rawRow.Price,
                     contentWritingPrice: rawRow.contentWritingPrice ?? rawRow.ContentWritingPrice,
                     linkInsertionPrice: rawRow.linkInsertionPrice ?? rawRow.LinkInsertionPrice,
@@ -655,7 +739,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
 
                         // CASE 2 & CASE 3: Domain already exists on the platform
                         if (existingMaster) {
-                            // Case 3A: Already registered by the SAME seller as primary website
                             if (String(existingMaster.sellerId) === String(sellerId)) {
                                 parsingErrors.push({
                                     row: _rowNumber,
@@ -667,7 +750,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                                 continue;
                             }
 
-                            // Case 3B: Already proposed/listed by the SAME seller as a competing listing
                             if (sellerExistingListingWebsiteIdSet.has(String(existingMaster._id))) {
                                 parsingErrors.push({
                                     row: _rowNumber,
@@ -690,7 +772,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                                 continue;
                             }
 
-                            // Case 2: Valid competing offer on another seller's existing domain
                             seenInCurrentBatch.add(cleanRowData.domain);
                             validCompetingListings.push({
                                 websiteId: existingMaster._id,
@@ -712,7 +793,7 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             continue;
                         }
 
-                        // CASE 1: Brand new domain -> Validate master website attributes and insert into Website
+                        // CASE 1: Brand new domain -> Validate countries
                         const normalizedCountries = [];
                         const invalidCountries = [];
                         for (const cName of rawCountries) {
@@ -734,6 +815,7 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             cleanRowData.otherCountriesCount = cleanRowData.otherCountries.length;
                         }
 
+                        // Validate languages
                         const normalizedLanguages = [];
                         const invalidLanguages = [];
                         for (const lName of cleanRowData.languages) {
@@ -753,13 +835,22 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             cleanRowData.languages = normalizedLanguages;
                         }
 
-                        const catEntry = approvedCategoryMap.get(cleanRowData.category.trim().toLowerCase());
-                        if (!catEntry) {
-                            rowErrors.category = `Category '${cleanRowData.category}' is invalid or not approved`;
-                        } else {
+                        // Validate multiple categories + each category's subCategories
+                        const normalizedCategoryGroups = [];
+                        const categoryErrorMessages = [];
+
+                        for (const group of cleanRowData.categories) {
+                            const catEntry = approvedCategoryMap.get(group.category.trim().toLowerCase());
+                            if (!catEntry) {
+                                categoryErrorMessages.push(
+                                    `Category '${group.category}' is invalid or not approved`
+                                );
+                                continue;
+                            }
+
                             const normalizedSubs = [];
                             const invalidSubs = [];
-                            for (const subName of cleanRowData.subCategories) {
+                            for (const subName of group.subCategories) {
                                 const matchedSub = catEntry.subMap.get(subName.trim().toLowerCase());
                                 if (matchedSub) {
                                     if (!normalizedSubs.includes(matchedSub)) {
@@ -771,11 +862,21 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             }
 
                             if (invalidSubs.length > 0) {
-                                rowErrors.subCategories = `Invalid or unapproved subcategories for '${catEntry.name}': ${invalidSubs.join(', ')}`;
+                                categoryErrorMessages.push(
+                                    `Invalid or unapproved subcategories for '${catEntry.name}': ${invalidSubs.join(', ')}`
+                                );
                             } else {
-                                cleanRowData.category = catEntry.name;
-                                cleanRowData.subCategories = normalizedSubs;
+                                normalizedCategoryGroups.push({
+                                    category: catEntry.name,
+                                    subCategories: normalizedSubs
+                                });
                             }
+                        }
+
+                        if (categoryErrorMessages.length > 0) {
+                            rowErrors.categories = categoryErrorMessages.join(' | ');
+                        } else {
+                            cleanRowData.categories = normalizedCategoryGroups;
                         }
 
                         if (Object.keys(rowErrors).length > 0) {
@@ -838,12 +939,14 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
     });
 };
 
-const getSellerWebsitesList = async (sellerId, { page = 1, limit = 10, status, category, subCategory, country, language, search }) => {
+const getSellerWebsitesList = async (
+    sellerId,
+    { page = 1, limit = 10, status, category, subCategory, country, language, search }
+) => {
     const filter = { sellerId };
 
     if (status) filter.status = status;
-    if (category && category !== 'All') filter.category = category;
-    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
     if (country) {
         const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
         filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
@@ -905,8 +1008,7 @@ const getPublicMarketplaceList = async ({
         isVerified: true
     };
 
-    if (category && category !== 'All') filter.category = category;
-    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
     if (country) {
         const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
         filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
@@ -1030,8 +1132,7 @@ const getPublicInhouseWebsitesList = async ({
     if (typeof showOnLandingPage === 'boolean') {
         filter.showOnLandingPage = showOnLandingPage;
     }
-    if (category && category !== 'All') filter.category = category;
-    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
     if (country) {
         const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
         filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
@@ -1095,8 +1196,7 @@ const getAdminWebsitesList = async ({
 
     if (status) filter.status = status;
     if (sellerId) filter.sellerId = sellerId;
-    if (category && category !== 'All') filter.category = category;
-    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
     if (country) {
         const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
         filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
@@ -1181,27 +1281,20 @@ const reviewAndVerifyWebsite = async (identifier, reviewData) => {
         throw ApiError(404, 'Website listing not found');
     }
 
-    const { status, adminReviewNotes, category, subCategories, ...seoMetrics } = reviewData;
+    const { status, adminReviewNotes, categories, ...seoMetrics } = reviewData;
 
-    if (category && subCategories) {
-        const normalizedCategory = await validateAndNormalizeCategoryData(category, subCategories);
-        website.category = normalizedCategory.category;
-        website.subCategories = normalizedCategory.subCategories;
+    if (categories) {
+        website.categories = await validateAndNormalizeCategoryGroups(categories);
     }
 
-    // GUARDRAIL: Ensure Category & SubCategories are APPROVED before activating the website
+    // GUARDRAIL: Ensure all Categories & SubCategories are APPROVED before activating the website
     if (status === 'ACTIVE') {
         try {
-            const verifiedCat = await validateAndNormalizeCategoryData(
-                website.category,
-                website.subCategories
-            );
-            website.category = verifiedCat.category;
-            website.subCategories = verifiedCat.subCategories;
+            website.categories = await validateAndNormalizeCategoryGroups(website.categories);
         } catch (err) {
             throw ApiError(
                 400,
-                `Cannot activate website until its category ('${website.category}') and subcategories are approved first.`
+                'Cannot activate website until all its categories and subcategories are approved first.'
             );
         }
 
@@ -1242,7 +1335,6 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         .populate('sellerId', 'name status isDeleted')
         .lean();
 
-    // If website is not found or primary seller is deleted/inactive
     if (
         !website ||
         !website.sellerId ||
@@ -1252,7 +1344,6 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         throw ApiError(404, 'Website not found or currently unavailable');
     }
 
-    // Fetch all verified & active competing seller listings sorted by price ascending
     const rawCompetingListings = await WebsiteListing.find({
         websiteId: website._id,
         status: 'ACTIVE',
@@ -1318,17 +1409,15 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
 
     let hasPendingCategory = false;
 
-    if (updateData.category && updateData.subCategories) {
-        const resolvedCategory = await resolveOrRequestCategoryForWebsite(
+    if (updateData.categories) {
+        const resolvedCategoryGroups = await resolveOrRequestCategoryGroupsForWebsite(
             sellerId,
-            updateData.category,
-            updateData.subCategories
+            updateData.categories
         );
-        updateData.category = resolvedCategory.category;
-        updateData.subCategories = resolvedCategory.subCategories;
+        updateData.categories = resolvedCategoryGroups.categories;
         hasPendingCategory =
-            resolvedCategory.categoryApproval.isNewCategoryRequested ||
-            resolvedCategory.categoryApproval.hasPendingSubCategories;
+            resolvedCategoryGroups.categoryApproval.isNewCategoryRequested ||
+            resolvedCategoryGroups.categoryApproval.hasPendingSubCategories;
     }
 
     const { isCustomCategory, countries, languages, ...cleanUpdateData } = updateData;
@@ -1395,13 +1484,13 @@ const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath
 
     let resolvedCountries;
     let normalizedLanguages;
-    let resolvedCategory;
+    let resolvedCategoryGroups;
 
     try {
-        [resolvedCountries, normalizedLanguages, resolvedCategory] = await Promise.all([
+        [resolvedCountries, normalizedLanguages, resolvedCategoryGroups] = await Promise.all([
             validateAndNormalizeCountries(validatedData.countries),
             validateAndNormalizeLanguages(validatedData.languages),
-            validateAndNormalizeCategoryData(validatedData.category, validatedData.subCategories)
+            validateAndNormalizeCategoryGroups(validatedData.categories)
         ]);
     } catch (err) {
         removeLocalFile(localFilePath);
@@ -1426,8 +1515,7 @@ const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath
             country: resolvedCountries.country,
             otherCountries: resolvedCountries.otherCountries,
             otherCountriesCount: resolvedCountries.otherCountriesCount,
-            category: resolvedCategory.category,
-            subCategories: resolvedCategory.subCategories,
+            categories: resolvedCategoryGroups,
             languages: normalizedLanguages,
 
             // Commercial Details & Pitch
@@ -1494,8 +1582,7 @@ const getAdminInhouseWebsitesList = async ({
     const filter = { isInhouse: true };
 
     if (status) filter.status = status;
-    if (category && category !== 'All') filter.category = category;
-    if (subCategory && subCategory !== 'All') filter.subCategories = subCategory;
+    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
     if (country) {
         const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
         filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
@@ -1553,13 +1640,11 @@ const updateInhouseWebsiteByAdmin = async (identifier, updateData, localFilePath
         throw ApiError(404, 'In-house website not found');
     }
 
-    const { countries, languages, category, subCategories, ...cleanUpdateData } = updateData;
+    const { countries, languages, categories, ...cleanUpdateData } = updateData;
 
     try {
-        if (category && subCategories) {
-            const normalizedCat = await validateAndNormalizeCategoryData(category, subCategories);
-            cleanUpdateData.category = normalizedCat.category;
-            cleanUpdateData.subCategories = normalizedCat.subCategories;
+        if (categories) {
+            cleanUpdateData.categories = await validateAndNormalizeCategoryGroups(categories);
         }
 
         if (countries) {
