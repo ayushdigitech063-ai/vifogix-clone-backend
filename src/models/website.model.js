@@ -1,5 +1,24 @@
 const mongoose = require('mongoose');
 
+const websiteCategoryGroupSchema = new mongoose.Schema(
+    {
+        category: {
+            type: String,
+            required: [true, 'Category name is required'],
+            trim: true
+        },
+        subCategories: {
+            type: [String],
+            required: [true, 'At least 1 subcategory is required'],
+            validate: {
+                validator: (arr) => Array.isArray(arr) && arr.length > 0,
+                message: 'Each category must have at least 1 subcategory'
+            }
+        }
+    },
+    { _id: false }
+);
+
 const websiteSchema = new mongoose.Schema(
     {
         sellerId: {
@@ -24,22 +43,13 @@ const websiteSchema = new mongoose.Schema(
             trim: true,
             index: true
         },
-        category: {
-            type: String,
-            required: [true, 'Category is required'],
-            trim: true,
-            index: true
-        },
-        subCategories: {
-            type: [String],
-            required: [true, 'At least one subcategory is required'],
+        categories: {
+            type: [websiteCategoryGroupSchema],
+            required: [true, 'At least 1 category with subcategories is required'],
             validate: {
-                validator: function (arr) {
-                    return Array.isArray(arr) && arr.length >= 1;
-                },
-                message: 'Please select at least 1 subcategory'
-            },
-            index: true
+                validator: (arr) => Array.isArray(arr) && arr.length > 0,
+                message: 'At least 1 category is required'
+            }
         },
         country: {
             type: String,
@@ -194,8 +204,10 @@ const websiteSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-// Marketplace filtering compound index
-websiteSchema.index({ status: 1, category: 1, subCategories: 1, price: 1 });
+// Marketplace filtering indexes (separate indexes on nested arrays to avoid MongoDB parallel array index error)
+websiteSchema.index({ 'categories.category': 1 });
+websiteSchema.index({ 'categories.subCategories': 1 });
+websiteSchema.index({ status: 1, price: 1 });
 
 // In-House & Landing Page compound index
 websiteSchema.index({ status: 1, isInhouse: 1, showOnLandingPage: 1, createdAt: -1 });

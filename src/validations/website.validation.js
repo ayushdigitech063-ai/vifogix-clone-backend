@@ -140,34 +140,76 @@ const domainFieldSchema = z
     })
     .transform((val) => sanitizeAndValidateDomain(val));
 
-// 1. Add Single Website Schema (Supports both Dropdown & Custom Category/SubCategory + Multiple Countries & Languages)
+// Reusable Helper: Single Category + Multiple SubCategories Group Item
+const categoryGroupItemSchema = z.object({
+    category: z
+        .string({
+            error: 'Category is required',
+            required_error: 'Category is required'
+        })
+        .trim()
+        .min(2, 'Category must be at least 2 characters long')
+        .max(80, 'Category cannot exceed 80 characters'),
+    subCategories: z
+        .array(
+            z
+                .string()
+                .trim()
+                .min(2, 'Subcategory must be at least 2 characters long')
+                .max(80, 'Subcategory cannot exceed 80 characters'),
+            {
+                error: 'Subcategories must be a list of strings',
+                required_error: 'At least 1 subcategory is required'
+            }
+        )
+        .min(1, 'Please select or enter at least 1 subcategory')
+        .transform(deduplicatePreserveOrder)
+});
+
+// Reusable Helper: Multiple Categories with Multiple SubCategories (Supports JSON & multipart/form-data JSON string)
+const categoriesWithSubsSchema = z.preprocess(
+    (val) => {
+        if (typeof val === 'string') {
+            const trimmed = val.trim();
+            if (trimmed.startsWith('[')) {
+                try {
+                    return JSON.parse(trimmed);
+                } catch (_) {
+                    return val;
+                }
+            }
+        }
+        return val;
+    },
+    z
+        .array(categoryGroupItemSchema, {
+            error: 'Categories must be an array of { category, subCategories } objects',
+            required_error: 'At least 1 category with subcategories is required'
+        })
+        .min(1, 'Please select or enter at least 1 category with subcategories')
+        .superRefine((items, ctx) => {
+            const seen = new Set();
+            items.forEach((item, idx) => {
+                const key = item.category.toLowerCase();
+                if (seen.has(key)) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        path: [idx, 'category'],
+                        message: `Duplicate category '${item.category}' is not allowed. Combine its subcategories instead.`
+                    });
+                }
+                seen.add(key);
+            });
+        })
+);
+
+// 1. Add Single Website Schema (Multiple Categories + Multiple SubCategories + Multiple Countries & Languages)
 const addWebsiteSchema = z.object({
     body: z
         .object({
             domain: domainFieldSchema,
             isCustomCategory: z.boolean().optional().default(false),
-            category: z
-                .string({
-                    error: 'Category is required',
-                    required_error: 'Category is required'
-                })
-                .trim()
-                .min(2, 'Category must be at least 2 characters long')
-                .max(80, 'Category cannot exceed 80 characters'),
-            subCategories: z
-                .array(
-                    z
-                        .string()
-                        .trim()
-                        .min(2, 'Subcategory must be at least 2 characters long')
-                        .max(80, 'Subcategory cannot exceed 80 characters'),
-                    {
-                        error: 'Subcategories must be a list of strings',
-                        required_error: 'At least 1 subcategory is required'
-                    }
-                )
-                .min(1, 'Please select or enter at least 1 subcategory')
-                .transform(deduplicatePreserveOrder),
+            categories: categoriesWithSubsSchema,
             countries: z
                 .array(
                     z
@@ -340,7 +382,7 @@ const websiteIdParamSchema = z.object({
     })
 });
 
-// 5. Bulk CSV Row Validation Schema (Supports pipe '|' or comma ',' separated subCategories, countries & languages)
+// 5. Bulk CSV Row Validation Schema (Supports "Technology:SaaS,AI|Digital Marketing:SEO,Link Building")
 const csvWebsiteRowSchema = z.object({
     domain: domainFieldSchema,
     countries: z.preprocess(
@@ -359,29 +401,36 @@ const csvWebsiteRowSchema = z.object({
             .min(1, 'At least 1 country is required in CSV (e.g. United States|United Kingdom)')
             .transform(deduplicatePreserveOrder)
     ),
-    category: z
-        .string({
-            error: 'Category is mandatory in CSV',
-            required_error: 'Category is mandatory in CSV'
-        })
-        .trim()
-        .min(1, 'Category is mandatory in CSV'),
-    subCategories: z.preprocess(
-        (val) => {
-            if (Array.isArray(val)) return val.map((s) => String(s).trim()).filter(Boolean);
-            if (typeof val === 'string' && val.trim().length > 0) {
-                return val
-                    .split(/[|,]/)
-                    .map((s) => s.trim())
-                    .filter(Boolean);
+    categories: z.preprocess((val) => {
+        if (Array.isArray(val)) return val;
+        if (typeof val === 'string' && val.trim().length > 0) {
+            const trimmed = val.trim();
+            if (trimmed.startsWith('[')) {
+                try {
+                    return JSON.parse(trimmed);
+                } catch (_) {
+                    return [];
+                }
             }
-            return [];
-        },
-        z
-            .array(z.string().trim().min(1))
-            .min(1, 'At least 1 subcategory is required in CSV (e.g. Guest Posts|Local SEO)')
-            .transform(deduplicatePreserveOrder)
-    ),
+            // Format: "Technology:SaaS,AI|Digital Marketing:SEO,Link Building"
+            return trimmed
+                .split('|')
+                .map((groupStr) => groupStr.trim())
+                .filter(Boolean)
+                .map((groupStr) => {
+                    const [rawCat, rawSubs = ''] = groupStr.split(':');
+                    const subCategories = rawSubs
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                    return {
+                        category: (rawCat || '').trim(),
+                        subCategories
+                    };
+                });
+        }
+        return [];
+    }, categoriesWithSubsSchema),
     price: z.coerce
         .number({ error: 'Price must be a valid number', invalid_type_error: 'Price must be a valid number' })
         .min(5, 'Price must be between $5 and $20,000')
@@ -501,41 +550,24 @@ const adminReviewWebsiteSchema = z.object({
             .max(150, 'Website slug is too long')
             .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
     }),
-    body: z
-        .object({
-            status: z.enum(['PENDING_VERIFICATION', 'ACTIVE', 'REJECTED', 'SUSPENDED'], {
-                error: 'Status must be ACTIVE, REJECTED, SUSPENDED, or PENDING_VERIFICATION',
-                required_error: 'Status is required'
-            }),
-            adminReviewNotes: optionalNullableString,
-            category: z.string().trim().min(1, 'Category cannot be empty').optional(),
-            subCategories: z
-                .array(z.string().trim().min(1, 'Subcategory cannot be empty'))
-                .min(1, 'At least 1 subcategory is required')
-                .transform(deduplicatePreserveOrder)
-                .optional(),
-            mozDA: z.coerce.number().int().min(0).max(100).nullable().optional(),
-            ahrefsDR: z.coerce.number().int().min(0).max(100).nullable().optional(),
-            semrushAS: z.coerce.number().int().min(0).max(100).nullable().optional(),
-            monthlyTraffic: optionalNullableString,
-            semrushTraffic: optionalNullableString,
-            ahrefsTraffic: optionalNullableString,
-            followedBacklinks: optionalNullableString,
-            noFollowedBacklinks: optionalNullableString,
-            domainAge: optionalNullableString,
-            totalDeals: z.coerce.number().int().min(0).optional()
-        })
-        .superRefine((data, ctx) => {
-            if (data.category || data.subCategories) {
-                if (!data.category || !data.subCategories) {
-                    ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        path: ['subCategories'],
-                        message: 'Both category and subCategories must be provided together when updating category'
-                    });
-                }
-            }
-        })
+    body: z.object({
+        status: z.enum(['PENDING_VERIFICATION', 'ACTIVE', 'REJECTED', 'SUSPENDED'], {
+            error: 'Status must be ACTIVE, REJECTED, SUSPENDED, or PENDING_VERIFICATION',
+            required_error: 'Status is required'
+        }),
+        adminReviewNotes: optionalNullableString,
+        categories: categoriesWithSubsSchema.optional(),
+        mozDA: z.coerce.number().int().min(0).max(100).nullable().optional(),
+        ahrefsDR: z.coerce.number().int().min(0).max(100).nullable().optional(),
+        semrushAS: z.coerce.number().int().min(0).max(100).nullable().optional(),
+        monthlyTraffic: optionalNullableString,
+        semrushTraffic: optionalNullableString,
+        ahrefsTraffic: optionalNullableString,
+        followedBacklinks: optionalNullableString,
+        noFollowedBacklinks: optionalNullableString,
+        domainAge: optionalNullableString,
+        totalDeals: z.coerce.number().int().min(0).optional()
+    })
 });
 
 // 8. Get Subcategories by Main Category Query Schema (Dropdown 2)
@@ -551,7 +583,7 @@ const getSubCategoriesQuerySchema = z.object({
     })
 });
 
-// 9. Seller: Update Website Schema (Supports Custom Category/SubCategory & Multiple Countries/Languages on Update too)
+// 9. Seller: Update Website Schema (Supports Multiple Categories & SubCategories + Multiple Countries/Languages)
 const updateWebsiteSchema = z.object({
     params: z.object({
         slug: z
@@ -565,23 +597,7 @@ const updateWebsiteSchema = z.object({
     body: z
         .object({
             isCustomCategory: z.boolean().optional(),
-            category: z
-                .string()
-                .trim()
-                .min(2, 'Category must be at least 2 characters long')
-                .max(80, 'Category cannot exceed 80 characters')
-                .optional(),
-            subCategories: z
-                .array(
-                    z
-                        .string()
-                        .trim()
-                        .min(2, 'Subcategory must be at least 2 characters long')
-                        .max(80, 'Subcategory cannot exceed 80 characters')
-                )
-                .min(1, 'Please select or enter at least 1 subcategory')
-                .transform(deduplicatePreserveOrder)
-                .optional(),
+            categories: categoriesWithSubsSchema.optional(),
             countries: z
                 .array(
                     z
@@ -666,18 +682,6 @@ const updateWebsiteSchema = z.object({
         .refine((data) => Object.keys(data).length > 0, {
             message: 'At least one field is required to update'
         })
-        .superRefine((data, ctx) => {
-            if (data.category || data.subCategories) {
-                if (!data.category || !data.subCategories) {
-                    ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        path: ['subCategories'],
-                        message:
-                            'Both category and subCategories must be provided together when updating category'
-                    });
-                }
-            }
-        })
 });
 
 const websiteSlugParamSchema = z.object({
@@ -701,22 +705,7 @@ const adminCreateInhouseWebsiteSchema = z.object({
     body: z
         .object({
             domain: domainFieldSchema,
-            category: z
-                .string({
-                    error: 'Category is required',
-                    required_error: 'Category is required'
-                })
-                .trim()
-                .min(2, 'Category must be at least 2 characters long')
-                .max(80, 'Category cannot exceed 80 characters'),
-            subCategories: formDataStringArray(
-                z
-                    .string()
-                    .trim()
-                    .min(2, 'Subcategory must be at least 2 characters long')
-                    .max(80, 'Subcategory cannot exceed 80 characters'),
-                'Please select or enter at least 1 subcategory'
-            ),
+            categories: categoriesWithSubsSchema,
             countries: formDataStringArray(
                 z
                     .string()
@@ -836,20 +825,7 @@ const adminUpdateInhouseWebsiteSchema = z.object({
     body: z
         .object({
             status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
-            category: z
-                .string()
-                .trim()
-                .min(2, 'Category must be at least 2 characters long')
-                .max(80, 'Category cannot exceed 80 characters')
-                .optional(),
-            subCategories: formDataStringArray(
-                z
-                    .string()
-                    .trim()
-                    .min(2, 'Subcategory must be at least 2 characters long')
-                    .max(80, 'Subcategory cannot exceed 80 characters'),
-                'Please select or enter at least 1 subcategory'
-            ).optional(),
+            categories: categoriesWithSubsSchema.optional(),
             countries: formDataStringArray(
                 z
                     .string()
@@ -942,18 +918,6 @@ const adminUpdateInhouseWebsiteSchema = z.object({
             totalDeals: z.coerce.number().int().min(0).optional()
         })
         .strict()
-        .superRefine((data, ctx) => {
-            if (data.category || data.subCategories) {
-                if (!data.category || !data.subCategories) {
-                    ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        path: ['subCategories'],
-                        message:
-                            'Both category and subCategories must be provided together when updating category'
-                    });
-                }
-            }
-        })
 });
 
 // 12. Public In-House Websites Query Schema (Supports ?showOnLandingPage=true filter)
