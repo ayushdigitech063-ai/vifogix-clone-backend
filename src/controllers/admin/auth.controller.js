@@ -122,6 +122,7 @@ const packageManagerLogout = asyncHandler(async (req, res) => {
         data: {}
     });
 });
+
 // ==========================================
 // 3. PLATFORM USER MANAGEMENT HANDLERS
 // ==========================================
@@ -148,7 +149,11 @@ const getUserDetails = asyncHandler(async (req, res) => {
 });
 
 const updateUserStatus = asyncHandler(async (req, res) => {
-    const user = await changeUserAccountStatus(req.params.userId, req.body.status);
+    const user = await changeUserAccountStatus(
+        req.params.userId,
+        req.body.status,
+        req.body.slug
+    );
 
     return res.status(200).json({
         success: true,

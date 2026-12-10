@@ -56,6 +56,39 @@ const cleanCsvIssueMessage = (field, rawMessage = '') => {
     return rawMessage;
 };
 
+// Reusable Helper: Format Seller Card for Public Website Detail & Proposals (Respects Privacy Toggles)
+const PUBLIC_SELLER_POPULATE_FIELDS =
+    'name companyName slug avatar tagline country city responseTime email socialProfiles showEmailPublicly showSocialLinksPublicly status isDeleted';
+
+const formatPublicSellerCard = (sellerDoc) => {
+    if (!sellerDoc) return null;
+
+    const showEmail = sellerDoc.showEmailPublicly ?? true;
+    const showSocials = sellerDoc.showSocialLinksPublicly ?? true;
+
+    return {
+        _id: sellerDoc._id,
+        name: sellerDoc.name,
+        companyName: sellerDoc.companyName || null,
+        slug: sellerDoc.slug || null,
+        avatar: sellerDoc.avatar || null,
+        tagline: sellerDoc.tagline || null,
+        country: sellerDoc.country || null,
+        city: sellerDoc.city || null,
+        responseTime: sellerDoc.responseTime || 'Within 24 hours',
+        email: showEmail ? sellerDoc.email || null : null,
+        socialProfiles: showSocials
+            ? {
+                  linkedin: sellerDoc.socialProfiles?.linkedin || null,
+                  facebook: sellerDoc.socialProfiles?.facebook || null,
+                  instagram: sellerDoc.socialProfiles?.instagram || null,
+                  twitter: sellerDoc.socialProfiles?.twitter || null,
+                  youtube: sellerDoc.socialProfiles?.youtube || null
+              }
+            : null
+    };
+};
+
 // Reusable Helper: Apply nested categories + subCategories filter ($elemMatch when both provided)
 const applyCategoryAndSubCategoryFilter = (filter, category, subCategory) => {
     const hasCategory = category && category !== 'All';
@@ -1332,7 +1365,7 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         .select(
             '-thumbnail -showOnLandingPage -adminReviewNotes -__v -isVerified -status -verifiedAt -createdAt -updatedAt'
         )
-        .populate('sellerId', 'name status isDeleted')
+        .populate('sellerId', PUBLIC_SELLER_POPULATE_FIELDS)
         .lean();
 
     if (
@@ -1350,7 +1383,7 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         isVerified: true
     })
         .select('-adminReviewNotes -__v -isVerified -status -verifiedAt -updatedAt')
-        .populate('sellerId', 'name status isDeleted')
+        .populate('sellerId', PUBLIC_SELLER_POPULATE_FIELDS)
         .sort({ price: 1, createdAt: 1 })
         .lean();
 
@@ -1365,10 +1398,7 @@ const getPublicWebsiteDetailsById = async (identifier) => {
             const { sellerId: competingSeller, ...offerDetails } = item;
             return {
                 ...offerDetails,
-                seller: {
-                    _id: competingSeller._id,
-                    name: competingSeller.name
-                }
+                seller: formatPublicSellerCard(competingSeller)
             };
         });
 
@@ -1379,10 +1409,7 @@ const getPublicWebsiteDetailsById = async (identifier) => {
 
     return {
         ...websiteDetails,
-        seller: {
-            _id: sellerId._id,
-            name: sellerId.name
-        },
+        seller: formatPublicSellerCard(sellerId),
         competingListingsCount: competingListings.length,
         totalSellersCount: 1 + competingListings.length,
         startingPrice,

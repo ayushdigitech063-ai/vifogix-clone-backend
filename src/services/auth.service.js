@@ -6,6 +6,7 @@ const Cart = require('../models/cart.model');
 const ApiError = require('../utils/ApiError');
 const { USER_ROLES } = require('../constants/roles.constant');
 const { generateAccessToken, generateRefreshToken } = require('./token.service');
+const { buildSellerBaseSlug } = require('../utils/slugify');
 
 // ==========================================
 // 1. ADMIN AUTH SERVICES
@@ -192,10 +193,42 @@ const logoutPackageManager = async (incomingRefreshToken) => {
 // ==========================================
 // 3. PLATFORM USER MANAGEMENT (BUYER & SELLER)
 // ==========================================
+const buildSellerSlugSuggestion = async (user) => {
+    const proposedSlug = user.slug || buildSellerBaseSlug({
+        companyName: user.companyName,
+        name: user.name,
+        city: user.city
+    });
+
+    const conflictingUser = await User.findOne({
+        slug: proposedSlug,
+        _id: { $ne: user._id }
+    })
+        .select('_id name companyName email slug')
+        .lean();
+
+    if (conflictingUser) {
+        return {
+            proposedSlug,
+            isAvailable: false,
+            conflictWarning: `Slug '${proposedSlug}' is already assigned to another seller. Please provide a unique custom slug before approving.`,
+            existingSeller: conflictingUser
+        };
+    }
+
+    return {
+        proposedSlug,
+        isAvailable: true,
+        conflictWarning: null,
+        existingSeller: null
+    };
+};
 const formatUserForAdmin = (user) => {
     const baseData = {
         _id: user._id,
         name: user.name,
+        companyName: user.companyName || null,
+        city: user.city || null,
         email: user.email,
         role: user.role,
         status: user.status,
@@ -203,10 +236,14 @@ const formatUserForAdmin = (user) => {
     };
 
     if (user.role === USER_ROLES.SELLER) {
+        baseData.slug = user.slug || null;
+        baseData.avatar = user.avatar || null;
         baseData.socialProfiles = {
             linkedin: user.socialProfiles?.linkedin || null,
             facebook: user.socialProfiles?.facebook || null,
-            instagram: user.socialProfiles?.instagram || null
+            instagram: user.socialProfiles?.instagram || null,
+            twitter: user.socialProfiles?.twitter || null,
+            youtube: user.socialProfiles?.youtube || null
         };
     }
 
@@ -225,7 +262,11 @@ const getAllPlatformUsers = async ({ page = 1, limit = 10, role, status, search 
 
     if (search) {
         const safeRegex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        queryFilter.$or = [{ name: safeRegex }, { email: safeRegex }];
+        queryFilter.$or = [
+            { name: safeRegex },
+            { companyName: safeRegex },
+            { email: safeRegex }
+        ];
     }
 
     const skip = (Number(page) - 1) * Number(limit);
@@ -253,7 +294,15 @@ const getAllPlatformUsers = async ({ page = 1, limit = 10, role, status, search 
         User.countDocuments({ ...baseFilter, status: 'REJECTED' })
     ]);
 
-    const users = rawUsers.map(formatUserForAdmin);
+    const users = await Promise.all(
+        rawUsers.map(async (u) => {
+            const formatted = formatUserForAdmin(u);
+            if (u.role === USER_ROLES.SELLER && !u.slug) {
+                formatted.slugSuggestion = await buildSellerSlugSuggestion(u);
+            }
+            return formatted;
+        })
+    );
 
     return {
         stats: {
@@ -284,6 +333,10 @@ const getSingleUserDetails = async (userId) => {
     }
 
     const formattedUser = formatUserForAdmin(user);
+    if (user.role === USER_ROLES.SELLER) {
+        formattedUser.slugSuggestion = await buildSellerSlugSuggestion(user);
+    }
+
     let activitySummary = {};
 
     if (user.role === USER_ROLES.SELLER) {
@@ -317,15 +370,48 @@ const getSingleUserDetails = async (userId) => {
     };
 };
 
-const changeUserAccountStatus = async (userId, status) => {
+const changeUserAccountStatus = async (userId, status, customSlug = null) => {
     const user = await User.findOne({ _id: userId, isDeleted: { $ne: true } });
 
     if (!user || [USER_ROLES.ADMIN, USER_ROLES.PACKAGE_MANAGER].includes(user.role)) {
         throw ApiError(404, 'User not found or cannot modify staff account');
     }
 
-    if (user.status === status) {
+    if (user.status === status && !(user.role === USER_ROLES.SELLER && customSlug && customSlug !== user.slug)) {
         throw ApiError(400, `User account is already ${status}`);
+    }
+
+    // Seller ko ACTIVE approve karte waqt Admin-controlled clean slug assign karein (bina kisi -101 ke)
+    if (user.role === USER_ROLES.SELLER && status === 'ACTIVE') {
+        const targetSlug = (customSlug && customSlug.trim().toLowerCase())
+            || user.slug
+            || buildSellerBaseSlug({
+                companyName: user.companyName,
+                name: user.name,
+                city: user.city
+            });
+
+        const duplicateSlugOwner = await User.findOne({
+            slug: targetSlug,
+            _id: { $ne: user._id }
+        })
+            .select('_id name companyName email slug')
+            .lean();
+
+        if (duplicateSlugOwner) {
+            throw ApiError(
+                409,
+                `Slug '${targetSlug}' is already taken by another seller (${duplicateSlugOwner.companyName || duplicateSlugOwner.name}). Please enter a unique custom slug.`,
+                [
+                    {
+                        field: 'slug',
+                        message: `Duplicate slug '${targetSlug}' detected. Choose a different unique slug.`
+                    }
+                ]
+            );
+        }
+
+        user.slug = targetSlug;
     }
 
     user.status = status;

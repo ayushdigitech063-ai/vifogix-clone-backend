@@ -52,8 +52,32 @@ const generateTitleSlug = async (Model, title) => {
     }
 };
 
+// Seller ke liye clean slug banata hai (BINA kisi -101 suffix ke)
+// Priority: companyName + city -> companyName -> name + city -> name
+const sanitizeSlugText = (value) => {
+    if (!value || typeof value !== 'string') return '';
+    return value
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+};
+
+const buildSellerBaseSlug = ({ companyName, name, city }) => {
+    const cleanCompany = sanitizeSlugText(companyName);
+    const cleanName = sanitizeSlugText(name);
+    const cleanCity = sanitizeSlugText(city);
+
+    const primaryPart = cleanCompany || cleanName || 'seller';
+    const combined = cleanCity ? `${primaryPart}-${cleanCity}` : primaryPart;
+
+    return combined.slice(0, 90).replace(/-+$/g, '');
+};
+
 module.exports = {
     injectNumberBeforeFirstDot,
     generateDomainSlug,
-    generateTitleSlug
+    generateTitleSlug,
+    sanitizeSlugText,
+    buildSellerBaseSlug
 };

@@ -1,7 +1,7 @@
 const { z } = require('zod');
 
 const objectIdRegex = /^[0-9a-fA-F]{24}$/;
-
+const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const loginSchema = z.object({
     body: z.object({
@@ -15,7 +15,6 @@ const loginSchema = z.object({
     })
 });
 
-
 const listUsersQuerySchema = z.object({
     query: z.object({
         page: z.coerce.number().int().min(1).optional().default(1),
@@ -26,13 +25,11 @@ const listUsersQuerySchema = z.object({
     })
 });
 
-
 const userIdParamSchema = z.object({
     params: z.object({
         userId: z.string().regex(objectIdRegex, 'Invalid User ID format')
     })
 });
-
 
 const updateUserStatusSchema = z.object({
     params: z.object({
@@ -42,7 +39,16 @@ const updateUserStatusSchema = z.object({
         status: z.enum(['ACTIVE', 'PENDING', 'REJECTED'], {
             error: 'Status must be ACTIVE, PENDING, or REJECTED',
             required_error: 'Status is required'
-        })
+        }),
+        slug: z
+            .string()
+            .trim()
+            .toLowerCase()
+            .min(2, 'Slug must be at least 2 characters long')
+            .max(90, 'Slug cannot exceed 90 characters')
+            .regex(slugRegex, 'Slug can only contain lowercase letters, numbers, and hyphens')
+            .optional()
+            .nullable()
     })
 });
 
