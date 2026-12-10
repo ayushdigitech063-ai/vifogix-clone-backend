@@ -113,11 +113,12 @@ const registerUser = async ({
             city: city || null,
             email: normalizedEmail,
             password: hashedPassword,
-            role
+            role,
+            status: role === USER_ROLES.SELLER ? 'PENDING' : 'ACTIVE'
         };
 
         if (role === USER_ROLES.SELLER) {
-            userData.slug = null; // Admin verify karte waqt assign karega
+            // userData.slug = null; // Admin verify karte waqt assign karega
             userData.avatar = uploadedAvatarUrl;
             if (socialProfiles) {
                 userData.socialProfiles = {
