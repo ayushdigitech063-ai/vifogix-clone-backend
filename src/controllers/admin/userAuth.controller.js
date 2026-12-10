@@ -6,7 +6,9 @@ const {
     registerUser, 
     loginUser, 
     refreshUserToken, 
-    logoutUser 
+    logoutUser,
+    getUserProfile,
+    updateUserProfile
 } = require('../../services/userAuth.service');
 const { cookieOptions } = require('../../config/cookie.config');
 
@@ -16,14 +18,18 @@ const getCookieNameByRole = (role) => {
 
 // 1. Register
 const register = asyncHandler(async (req, res) => {
-    const { name, email, password, role, socialProfiles } = req.body;
+    const { name, companyName, city, email, password, role, socialProfiles } = req.body;
+    const localAvatarPath = req.file?.path || null;
 
     const { user, accessToken, refreshToken } = await registerUser({
         name,
+        companyName,
+        city,
         email,
         password,
         role,
-        socialProfiles
+        socialProfiles,
+        localAvatarPath
     });
 
     const cookieName = getCookieNameByRole(user.role);
@@ -108,9 +114,21 @@ const logoutBuyer = asyncHandler(async (req, res) => {
 
 // 5. Get User Profile
 const getProfile = asyncHandler(async (req, res) => {
+    const user = await getUserProfile(req.user._id);
+
     return res
         .status(200)
-        .json(ApiResponse(200, { user: req.user }, 'Profile fetched successfully'));
+        .json(ApiResponse(200, { user }, 'Profile fetched successfully'));
+});
+
+// 6. Update User / Seller Profile
+const updateProfile = asyncHandler(async (req, res) => {
+    const localAvatarPath = req.file?.path || null;
+    const updatedUser = await updateUserProfile(req.user._id, req.body, localAvatarPath);
+
+    return res
+        .status(200)
+        .json(ApiResponse(200, { user: updatedUser }, 'Profile updated successfully'));
 });
 
 module.exports = {
@@ -120,5 +138,6 @@ module.exports = {
     refreshBuyerAccessToken,
     logoutSeller,
     logoutBuyer,
-    getProfile
+    getProfile,
+    updateProfile
 };
