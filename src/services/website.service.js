@@ -89,6 +89,62 @@ const formatPublicSellerCard = (sellerDoc) => {
     };
 };
 
+// Reusable Helper: Normalize Primary Website & Secondary Listing into 1 Identical Seller Shape
+const PARENT_WEBSITE_INHERIT_FIELDS =
+    'domain slug country otherCountries otherCountriesCount categories languages mozDA ahrefsDR semrushAS monthlyTraffic semrushTraffic ahrefsTraffic followedBacklinks noFollowedBacklinks domainAge totalDeals';
+
+const formatSellerUnifiedWebsite = (doc, parentWebsite = null) => {
+    const domainSource = parentWebsite || doc;
+    if (!domainSource || !domainSource.domain) return null;
+
+    return {
+        _id: doc._id,
+        websiteId: domainSource._id,
+        domain: domainSource.domain,
+        slug: domainSource.slug,
+        country: domainSource.country,
+        otherCountries: Array.isArray(domainSource.otherCountries) ? domainSource.otherCountries : [],
+        otherCountriesCount: domainSource.otherCountriesCount ?? 0,
+        categories: Array.isArray(domainSource.categories) ? domainSource.categories : [],
+        languages: Array.isArray(domainSource.languages) ? domainSource.languages : [],
+
+        // Commercial Details (Always from seller's own record)
+        price: doc.price,
+        contentWritingPrice: doc.contentWritingPrice ?? 0,
+        linkInsertionPrice: doc.linkInsertionPrice ?? null,
+        turnaroundDays: doc.turnaroundDays,
+        maxLinksAllowed: doc.maxLinksAllowed ?? 2,
+        linkType: doc.linkType ?? 'DoFollow',
+        samplePostUrl: doc.samplePostUrl ?? null,
+        description: doc.description ?? null,
+
+        // Restricted Niche Flags (Always from seller's own record)
+        allowAdult: doc.allowAdult ?? false,
+        allowGambling: doc.allowGambling ?? false,
+        allowCasinoBetting: doc.allowCasinoBetting ?? false,
+
+        // SEO Metrics & Traffic (Inherited from parent website for secondary listings)
+        mozDA: domainSource.mozDA ?? null,
+        ahrefsDR: domainSource.ahrefsDR ?? null,
+        semrushAS: domainSource.semrushAS ?? null,
+        monthlyTraffic: domainSource.monthlyTraffic ?? null,
+        semrushTraffic: domainSource.semrushTraffic ?? null,
+        ahrefsTraffic: domainSource.ahrefsTraffic ?? null,
+        followedBacklinks: domainSource.followedBacklinks ?? null,
+        noFollowedBacklinks: domainSource.noFollowedBacklinks ?? null,
+        domainAge: domainSource.domainAge ?? null,
+        totalDeals: domainSource.totalDeals ?? 0,
+
+        // Verification & Status (Always from seller's own record)
+        isVerified: doc.isVerified ?? false,
+        status: doc.status,
+        verifiedAt: doc.verifiedAt ?? null,
+        adminReviewNotes: doc.adminReviewNotes ?? null,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt
+    };
+};
+
 // Reusable Helper: Apply nested categories + subCategories filter ($elemMatch when both provided)
 const applyCategoryAndSubCategoryFilter = (filter, category, subCategory) => {
     const hasCategory = category && category !== 'All';
@@ -972,44 +1028,105 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
     });
 };
 
+// Unified Seller Websites List (Merges seller's primary websites & secondary listings into 1 identical list)
 const getSellerWebsitesList = async (
     sellerId,
     { page = 1, limit = 10, status, category, subCategory, country, language, search }
 ) => {
-    const filter = { sellerId };
+    const baseFilter = { sellerId };
+    if (status) baseFilter.status = status;
 
-    if (status) filter.status = status;
-    applyCategoryAndSubCategoryFilter(filter, category, subCategory);
-    if (country) {
-        const countryRegex = { $regex: new RegExp(`^${escapeRegex(country)}$`, 'i') };
-        filter.$or = [{ country: countryRegex }, { otherCountries: countryRegex }];
-    }
-    if (language) {
-        filter.languages = { $regex: new RegExp(`^${escapeRegex(language)}$`, 'i') };
-    }
-    if (search) {
-        filter.domain = { $regex: escapeRegex(search), $options: 'i' };
-    }
-
-    const skip = (page - 1) * limit;
-
-    const [websites, total] = await Promise.all([
-        Website.find(filter)
+    const [primaryDocs, secondaryDocs] = await Promise.all([
+        Website.find(baseFilter)
             .select('-isInhouse -showOnLandingPage -thumbnail -__v')
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limit)
             .lean(),
-        Website.countDocuments(filter)
+        WebsiteListing.find(baseFilter)
+            .select('-__v')
+            .lean()
     ]);
 
+    const parentIds = secondaryDocs.map((doc) => doc.websiteId).filter(Boolean);
+    const parentWebsites =
+        parentIds.length > 0
+            ? await Website.find({ _id: { $in: parentIds } })
+                  .select(PARENT_WEBSITE_INHERIT_FIELDS)
+                  .lean()
+            : [];
+
+    const parentWebsiteMap = new Map(
+        parentWebsites.map((site) => [String(site._id), site])
+    );
+
+    let unifiedList = [
+        ...primaryDocs.map((doc) => formatSellerUnifiedWebsite(doc)),
+        ...secondaryDocs.map((doc) =>
+            formatSellerUnifiedWebsite(doc, parentWebsiteMap.get(String(doc.websiteId)) || null)
+        )
+    ].filter(Boolean);
+
+    // Category & SubCategory filter
+    const hasCategory = category && category !== 'All';
+    const hasSubCategory = subCategory && subCategory !== 'All';
+    if (hasCategory || hasSubCategory) {
+        const catLower = hasCategory ? String(category).trim().toLowerCase() : null;
+        const subLower = hasSubCategory ? String(subCategory).trim().toLowerCase() : null;
+
+        unifiedList = unifiedList.filter((item) =>
+            (item.categories || []).some((group) => {
+                const catMatch = !catLower || String(group.category).trim().toLowerCase() === catLower;
+                const subMatch =
+                    !subLower ||
+                    (group.subCategories || []).some(
+                        (s) => String(s).trim().toLowerCase() === subLower
+                    );
+                return catMatch && subMatch;
+            })
+        );
+    }
+
+    // Country filter
+    if (country) {
+        const countryLower = String(country).trim().toLowerCase();
+        unifiedList = unifiedList.filter((item) => {
+            const primaryMatch = String(item.country || '').trim().toLowerCase() === countryLower;
+            const otherMatch = (item.otherCountries || []).some(
+                (c) => String(c).trim().toLowerCase() === countryLower
+            );
+            return primaryMatch || otherMatch;
+        });
+    }
+
+    // Language filter
+    if (language) {
+        const langLower = String(language).trim().toLowerCase();
+        unifiedList = unifiedList.filter((item) =>
+            (item.languages || []).some((l) => String(l).trim().toLowerCase() === langLower)
+        );
+    }
+
+    // Domain Search filter
+    if (search) {
+        const searchLower = String(search).trim().toLowerCase();
+        unifiedList = unifiedList.filter((item) =>
+            String(item.domain || '').toLowerCase().includes(searchLower)
+        );
+    }
+
+    unifiedList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+    const numericPage = Math.max(1, Number(page) || 1);
+    const numericLimit = Math.max(1, Number(limit) || 10);
+    const total = unifiedList.length;
+    const skip = (numericPage - 1) * numericLimit;
+    const paginatedWebsites = unifiedList.slice(skip, skip + numericLimit);
+
     return {
-        websites,
+        websites: paginatedWebsites,
         pagination: {
             total,
-            page,
-            limit,
-            totalPages: Math.ceil(total / limit)
+            page: numericPage,
+            limit: numericLimit,
+            totalPages: Math.ceil(total / numericLimit)
         }
     };
 };
@@ -1418,79 +1535,181 @@ const getPublicWebsiteDetailsById = async (identifier) => {
 };
 
 const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
-    const isObjectId = /^[0-9a-fA-F]{24}$/.test(identifier);
-    const query = isObjectId ? { _id: identifier } : { slug: identifier.toLowerCase() };
+    const cleanIdentifier = String(identifier).trim();
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(cleanIdentifier);
+    const websiteLookup = isObjectId
+        ? { _id: cleanIdentifier }
+        : { slug: cleanIdentifier.toLowerCase() };
 
+    // 1. Pehle sellerId + (slug ya websiteId) se Primary Website check karein
     const website = await Website.findOne({
-        ...query,
+        ...websiteLookup,
         sellerId
     });
 
-    if (!website) {
-        throw ApiError(404, 'Website listing not found');
+    if (website) {
+        if (website.status === 'SUSPENDED') {
+            throw ApiError(403, 'Suspended website listings cannot be edited. Please contact support.');
+        }
+
+        let hasPendingCategory = false;
+
+        if (updateData.categories) {
+            const resolvedCategoryGroups = await resolveOrRequestCategoryGroupsForWebsite(
+                sellerId,
+                updateData.categories
+            );
+            updateData.categories = resolvedCategoryGroups.categories;
+            hasPendingCategory =
+                resolvedCategoryGroups.categoryApproval.isNewCategoryRequested ||
+                resolvedCategoryGroups.categoryApproval.hasPendingSubCategories;
+        }
+
+        const { isCustomCategory, countries, languages, ...cleanUpdateData } = updateData;
+
+        if (countries) {
+            const resolvedCountries = await validateAndNormalizeCountries(countries);
+            cleanUpdateData.country = resolvedCountries.country;
+            cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
+            cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
+        }
+
+        if (languages) {
+            cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
+        }
+
+        Object.assign(website, cleanUpdateData);
+
+        // Re-submit for verification if a REJECTED listing was fixed OR a new PENDING custom category/subcategory was added
+        if (website.status === 'REJECTED' || hasPendingCategory) {
+            website.status = 'PENDING_VERIFICATION';
+            website.isVerified = false;
+            website.verifiedAt = null;
+            website.adminReviewNotes = null;
+        }
+
+        await website.save();
+
+        return formatSellerUnifiedWebsite(website.toObject());
     }
 
-    if (website.status === 'SUSPENDED') {
-        throw ApiError(403, 'Suspended website listings cannot be edited. Please contact support.');
+    // 2. Warna slug ya websiteId se parent Website dhundh kar sellerId + websiteId se WebsiteListing update karein
+    let parentWebsite = await Website.findOne(websiteLookup)
+        .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
+        .lean();
+
+    let secondaryListing = null;
+
+    if (parentWebsite) {
+        secondaryListing = await WebsiteListing.findOne({
+            websiteId: parentWebsite._id,
+            sellerId
+        });
+    } else if (isObjectId) {
+        secondaryListing = await WebsiteListing.findOne({
+            _id: cleanIdentifier,
+            sellerId
+        });
+        if (secondaryListing) {
+            parentWebsite = await Website.findById(secondaryListing.websiteId)
+                .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
+                .lean();
+        }
     }
 
-    let hasPendingCategory = false;
+    if (secondaryListing && parentWebsite) {
+        if (secondaryListing.status === 'SUSPENDED') {
+            throw ApiError(403, 'Suspended website listings cannot be edited. Please contact support.');
+        }
 
-    if (updateData.categories) {
-        const resolvedCategoryGroups = await resolveOrRequestCategoryGroupsForWebsite(
-            sellerId,
-            updateData.categories
-        );
-        updateData.categories = resolvedCategoryGroups.categories;
-        hasPendingCategory =
-            resolvedCategoryGroups.categoryApproval.isNewCategoryRequested ||
-            resolvedCategoryGroups.categoryApproval.hasPendingSubCategories;
+        const allowedOfferFields = [
+            'price',
+            'contentWritingPrice',
+            'linkInsertionPrice',
+            'turnaroundDays',
+            'maxLinksAllowed',
+            'linkType',
+            'samplePostUrl',
+            'description',
+            'allowAdult',
+            'allowGambling',
+            'allowCasinoBetting'
+        ];
+
+        for (const field of allowedOfferFields) {
+            if (updateData[field] !== undefined) {
+                secondaryListing[field] = updateData[field];
+            }
+        }
+
+        if (secondaryListing.status === 'REJECTED') {
+            secondaryListing.status = 'PENDING_VERIFICATION';
+            secondaryListing.isVerified = false;
+            secondaryListing.verifiedAt = null;
+            secondaryListing.adminReviewNotes = null;
+        }
+
+        await secondaryListing.save();
+
+        return formatSellerUnifiedWebsite(secondaryListing.toObject(), parentWebsite);
     }
 
-    const { isCustomCategory, countries, languages, ...cleanUpdateData } = updateData;
-
-    if (countries) {
-        const resolvedCountries = await validateAndNormalizeCountries(countries);
-        cleanUpdateData.country = resolvedCountries.country;
-        cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
-        cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
-    }
-
-    if (languages) {
-        cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
-    }
-
-    Object.assign(website, cleanUpdateData);
-
-    // Re-submit for verification if a REJECTED listing was fixed OR a new PENDING custom category/subcategory was added
-    if (website.status === 'REJECTED' || hasPendingCategory) {
-        website.status = 'PENDING_VERIFICATION';
-        website.isVerified = false;
-        website.verifiedAt = null;
-        website.adminReviewNotes = null;
-    }
-
-    await website.save();
-
-    return website;
+    throw ApiError(404, 'Website listing not found');
 };
 
 const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
-    const isObjectId = /^[0-9a-fA-F]{24}$/.test(identifier);
-    const query = isObjectId ? { _id: identifier } : { slug: identifier.toLowerCase() };
+    const cleanIdentifier = String(identifier).trim();
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(cleanIdentifier);
+    const websiteLookup = isObjectId
+        ? { _id: cleanIdentifier }
+        : { slug: cleanIdentifier.toLowerCase() };
 
+    // 1. Pehle sellerId + (slug ya websiteId) se Primary Website check karein
     const website = await Website.findOne({
-        ...query,
+        ...websiteLookup,
         sellerId
     })
         .select('-isInhouse -showOnLandingPage -thumbnail -__v')
         .lean();
 
-    if (!website) {
-        throw ApiError(404, 'Website listing not found');
+    if (website) {
+        return formatSellerUnifiedWebsite(website);
     }
 
-    return website;
+    // 2. Warna slug ya websiteId se parent Website dhundh kar sellerId + websiteId se WebsiteListing return karein
+    let parentWebsite = await Website.findOne(websiteLookup)
+        .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
+        .lean();
+
+    let secondaryListing = null;
+
+    if (parentWebsite) {
+        secondaryListing = await WebsiteListing.findOne({
+            websiteId: parentWebsite._id,
+            sellerId
+        })
+            .select('-__v')
+            .lean();
+    } else if (isObjectId) {
+        secondaryListing = await WebsiteListing.findOne({
+            _id: cleanIdentifier,
+            sellerId
+        })
+            .select('-__v')
+            .lean();
+
+        if (secondaryListing) {
+            parentWebsite = await Website.findById(secondaryListing.websiteId)
+                .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
+                .lean();
+        }
+    }
+
+    if (secondaryListing && parentWebsite) {
+        return formatSellerUnifiedWebsite(secondaryListing, parentWebsite);
+    }
+
+    throw ApiError(404, 'Website listing not found');
 };
 
 // ============================================================================
