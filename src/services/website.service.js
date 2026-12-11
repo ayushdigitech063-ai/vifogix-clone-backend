@@ -245,7 +245,7 @@ const validateAndNormalizeLanguages = async (languages = []) => {
     return normalizedLanguages;
 };
 
-// STRICT Single-Group Validator
+// STRICT Single-Group Validator (Category required, SubCategories optional)
 const validateAndNormalizeCategoryData = async (categoryName, subCategories = []) => {
     const cleanCat = String(categoryName || '').trim();
 
@@ -272,7 +272,7 @@ const validateAndNormalizeCategoryData = async (categoryName, subCategories = []
     const normalizedSubCategories = [];
     const invalidSubCategories = [];
 
-    for (const subName of subCategories) {
+    for (const subName of subCategories || []) {
         const matchedName = approvedSubMap.get(String(subName).trim().toLowerCase());
         if (matchedName) {
             if (!normalizedSubCategories.includes(matchedName)) {
@@ -286,12 +286,6 @@ const validateAndNormalizeCategoryData = async (categoryName, subCategories = []
     if (invalidSubCategories.length > 0) {
         const msg = `Invalid or unapproved subcategories for '${categoryDoc.name}': ${invalidSubCategories.join(', ')}`;
         throw ApiError(400, msg, [{ field: 'categories', message: msg }]);
-    }
-
-    if (normalizedSubCategories.length === 0) {
-        throw ApiError(400, `Please select at least 1 approved subcategory for '${categoryDoc.name}'`, [
-            { field: 'categories', message: `Please select at least 1 approved subcategory for '${categoryDoc.name}'` }
-        ]);
     }
 
     return {
@@ -315,9 +309,10 @@ const validateAndNormalizeCategoryGroups = async (categoryGroups = []) => {
     return normalizedGroups;
 };
 
-// SMART Single-Group Resolver (Seller Approved OR Custom Category/SubCategories)
+// SMART Single-Group Resolver (Seller Approved OR Custom Category/SubCategories; SubCategories optional)
 const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCategories = []) => {
     const cleanCatName = String(categoryName || '').trim();
+    const safeSubCategories = Array.isArray(subCategories) ? subCategories : [];
 
     const existingCategory = await Category.findOne({
         name: { $regex: new RegExp(`^${escapeRegex(cleanCatName)}$`, 'i') }
@@ -347,7 +342,7 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         const newPendingSubsToPush = [];
         let hasPendingSubCategories = existingCategory.status === 'PENDING';
 
-        for (const rawSub of subCategories) {
+        for (const rawSub of safeSubCategories) {
             const cleanSub = String(rawSub).trim();
             const key = cleanSub.toLowerCase();
             const matchedSub = existingSubMap.get(key);
@@ -405,9 +400,9 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         };
     }
 
-    // CASE 2: Brand New Custom Category + SubCategories -> Create PENDING Category for Admin
+    // CASE 2: Brand New Custom Category + Optional SubCategories -> Create PENDING Category for Admin
     const slug = await generateUniqueCategorySlug(cleanCatName);
-    const cleanedSubNames = [...new Set(subCategories.map((s) => String(s).trim()))];
+    const cleanedSubNames = [...new Set(safeSubCategories.map((s) => String(s).trim()).filter(Boolean))];
 
     const newCategory = await Category.create({
         name: cleanCatName,
@@ -431,7 +426,7 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         subCategories: cleanedSubNames,
         categoryApproval: {
             isNewCategoryRequested: true,
-            hasPendingSubCategories: true,
+            hasPendingSubCategories: cleanedSubNames.length > 0,
             categoryStatus: 'PENDING',
             newlyRequestedSubCategories: cleanedSubNames
         }
@@ -643,17 +638,21 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     return;
                 }
 
-                // Support both new "categories" column ("Tech:SaaS,AI|Marketing:SEO") and legacy "category" + "subCategories" columns
+                // Support both new "categories" column ("Tech:SaaS,AI|Marketing:SEO") and legacy "category" + optional "subCategories" columns
                 const legacyCategory = rawRow.category ?? rawRow.Category;
                 const legacySubCategories = rawRow.subCategories ?? rawRow.SubCategories;
                 let categoriesInput = rawRow.categories ?? rawRow.Categories;
-                if (!categoriesInput && legacyCategory && legacySubCategories) {
-                    const subsComma = String(legacySubCategories)
-                        .split(/[|,]/)
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                        .join(',');
-                    categoriesInput = `${String(legacyCategory).trim()}:${subsComma}`;
+                if (!categoriesInput && legacyCategory) {
+                    const subsComma = legacySubCategories
+                        ? String(legacySubCategories)
+                              .split(/[|,]/)
+                              .map((s) => s.trim())
+                              .filter(Boolean)
+                              .join(',')
+                        : '';
+                    categoriesInput = subsComma
+                        ? `${String(legacyCategory).trim()}:${subsComma}`
+                        : String(legacyCategory).trim();
                 }
 
                 const mappedInput = {
@@ -924,7 +923,7 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             cleanRowData.languages = normalizedLanguages;
                         }
 
-                        // Validate multiple categories + each category's subCategories
+                        // Validate multiple categories + optional subCategories per category
                         const normalizedCategoryGroups = [];
                         const categoryErrorMessages = [];
 
@@ -939,7 +938,7 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
 
                             const normalizedSubs = [];
                             const invalidSubs = [];
-                            for (const subName of group.subCategories) {
+                            for (const subName of group.subCategories || []) {
                                 const matchedSub = catEntry.subMap.get(subName.trim().toLowerCase());
                                 if (matchedSub) {
                                     if (!normalizedSubs.includes(matchedSub)) {
@@ -1956,6 +1955,178 @@ const deleteInhouseWebsiteByAdmin = async (identifier) => {
     return existingWebsite;
 };
 
+// Public Seller Portfolio / Storefront (GET /api/v1/public/sellers/:slug)
+const getPublicSellerProfileBySlug = async (
+    slug,
+    { page = 1, limit = 10, category, subCategory, country, language, search } = {}
+) => {
+    const cleanSlug = String(slug || '').trim().toLowerCase();
+    if (!cleanSlug) {
+        throw ApiError(400, 'Seller slug is required');
+    }
+
+    const seller = await User.findOne({
+        slug: cleanSlug,
+        role: 'SELLER',
+        status: 'ACTIVE',
+        isDeleted: { $ne: true }
+    })
+        .select(
+            'name companyName slug avatar tagline bio country city specializations experienceYears responseTime websiteUrl email socialProfiles showEmailPublicly showSocialLinksPublicly createdAt'
+        )
+        .lean();
+
+    if (!seller) {
+        throw ApiError(404, 'Seller profile not found or currently unavailable');
+    }
+
+    const activeFilter = {
+        sellerId: seller._id,
+        status: 'ACTIVE',
+        isVerified: true
+    };
+
+    const [primaryDocs, secondaryDocs] = await Promise.all([
+        Website.find(activeFilter)
+            .select('-isInhouse -showOnLandingPage -thumbnail -adminReviewNotes -__v')
+            .lean(),
+        WebsiteListing.find(activeFilter)
+            .select('-adminReviewNotes -__v')
+            .lean()
+    ]);
+
+    const parentIds = secondaryDocs.map((doc) => doc.websiteId).filter(Boolean);
+    const parentWebsites =
+        parentIds.length > 0
+            ? await Website.find({
+                  _id: { $in: parentIds },
+                  status: 'ACTIVE',
+                  isVerified: true
+              })
+                  .select(PARENT_WEBSITE_INHERIT_FIELDS)
+                  .lean()
+            : [];
+
+    const parentWebsiteMap = new Map(
+        parentWebsites.map((site) => [String(site._id), site])
+    );
+
+    const allUnifiedWebsites = [
+        ...primaryDocs.map((doc) => formatSellerUnifiedWebsite(doc)),
+        ...secondaryDocs.map((doc) =>
+            formatSellerUnifiedWebsite(doc, parentWebsiteMap.get(String(doc.websiteId)) || null)
+        )
+    ]
+        .filter(Boolean)
+        .map(({ isVerified, status, verifiedAt, adminReviewNotes, ...publicWebsite }) => publicWebsite);
+
+    const totalDeals = allUnifiedWebsites.reduce(
+        (sum, site) => sum + (Number(site.totalDeals) || 0),
+        0
+    );
+
+    let filteredWebsites = [...allUnifiedWebsites];
+
+    const hasCategory = category && category !== 'All';
+    const hasSubCategory = subCategory && subCategory !== 'All';
+    if (hasCategory || hasSubCategory) {
+        const catLower = hasCategory ? String(category).trim().toLowerCase() : null;
+        const subLower = hasSubCategory ? String(subCategory).trim().toLowerCase() : null;
+
+        filteredWebsites = filteredWebsites.filter((item) =>
+            (item.categories || []).some((group) => {
+                const catMatch = !catLower || String(group.category).trim().toLowerCase() === catLower;
+                const subMatch =
+                    !subLower ||
+                    (group.subCategories || []).some(
+                        (s) => String(s).trim().toLowerCase() === subLower
+                    );
+                return catMatch && subMatch;
+            })
+        );
+    }
+
+    if (country) {
+        const countryLower = String(country).trim().toLowerCase();
+        filteredWebsites = filteredWebsites.filter((item) => {
+            const primaryMatch = String(item.country || '').trim().toLowerCase() === countryLower;
+            const otherMatch = (item.otherCountries || []).some(
+                (c) => String(c).trim().toLowerCase() === countryLower
+            );
+            return primaryMatch || otherMatch;
+        });
+    }
+
+    if (language) {
+        const langLower = String(language).trim().toLowerCase();
+        filteredWebsites = filteredWebsites.filter((item) =>
+            (item.languages || []).some((l) => String(l).trim().toLowerCase() === langLower)
+        );
+    }
+
+    if (search) {
+        const searchLower = String(search).trim().toLowerCase();
+        filteredWebsites = filteredWebsites.filter((item) =>
+            String(item.domain || '').toLowerCase().includes(searchLower)
+        );
+    }
+
+    filteredWebsites.sort(
+        (a, b) =>
+            (Number(b.totalDeals) || 0) - (Number(a.totalDeals) || 0) ||
+            (Number(b.ahrefsDR) || 0) - (Number(a.ahrefsDR) || 0)
+    );
+
+    const numericPage = Math.max(1, Number(page) || 1);
+    const numericLimit = Math.max(1, Number(limit) || 10);
+    const total = filteredWebsites.length;
+    const skip = (numericPage - 1) * numericLimit;
+    const paginatedWebsites = filteredWebsites.slice(skip, skip + numericLimit);
+
+    const showEmail = seller.showEmailPublicly ?? true;
+    const showSocials = seller.showSocialLinksPublicly ?? true;
+
+    return {
+        seller: {
+            _id: seller._id,
+            name: seller.name,
+            companyName: seller.companyName || null,
+            slug: seller.slug,
+            avatar: seller.avatar || null,
+            tagline: seller.tagline || null,
+            bio: seller.bio || null,
+            country: seller.country || null,
+            city: seller.city || null,
+            specializations: Array.isArray(seller.specializations) ? seller.specializations : [],
+            experienceYears: seller.experienceYears ?? 0,
+            responseTime: seller.responseTime || 'Within 24 hours',
+            websiteUrl: seller.websiteUrl || null,
+            email: showEmail ? seller.email || null : null,
+            socialProfiles: showSocials
+                ? {
+                      linkedin: seller.socialProfiles?.linkedin || null,
+                      facebook: seller.socialProfiles?.facebook || null,
+                      instagram: seller.socialProfiles?.instagram || null,
+                      twitter: seller.socialProfiles?.twitter || null,
+                      youtube: seller.socialProfiles?.youtube || null
+                  }
+                : null,
+            memberSince: seller.createdAt
+        },
+        stats: {
+            totalWebsites: allUnifiedWebsites.length,
+            totalDeals
+        },
+        websites: paginatedWebsites,
+        pagination: {
+            total,
+            page: numericPage,
+            limit: numericLimit,
+            totalPages: Math.ceil(total / numericLimit)
+        }
+    };
+};
+
 module.exports = {
     getDomainRegistrationHistory,
     addSingleWebsite,
@@ -1972,5 +2143,6 @@ module.exports = {
     createInhouseWebsiteByAdmin,
     getAdminInhouseWebsitesList,
     updateInhouseWebsiteByAdmin,
-    deleteInhouseWebsiteByAdmin
+    deleteInhouseWebsiteByAdmin,
+    getPublicSellerProfileBySlug
 };

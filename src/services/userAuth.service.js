@@ -176,9 +176,9 @@ const loginUser = async (email, password, expectedRole) => {
         throw ApiError(403, `Your account has been ${user.status.toLowerCase()}. Please contact support.`);
     }
 
-    if (user.status === 'PENDING') {
-        throw ApiError(403, 'Your account is pending admin approval.');
-    }
+    // if (user.status === 'PENDING') {
+    //     throw ApiError(403, 'Your account is pending admin approval.');
+    // }
 
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
@@ -227,9 +227,9 @@ const refreshUserToken = async (incomingRefreshToken, expectedRole) => {
         throw ApiError(403, `Your account has been ${user.status.toLowerCase()}.`);
     }
 
-    if (user.status === 'PENDING') {
-        throw ApiError(403, 'Your account is pending admin approval.');
-    }
+    // if (user.status === 'PENDING') {
+    //     throw ApiError(403, 'Your account is pending admin approval.');
+    // }
 
     if (user.refreshToken !== incomingRefreshToken) {
         throw ApiError(401, 'Refresh token is expired or already used');

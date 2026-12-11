@@ -6,7 +6,8 @@ const { fetchFooter } = require('../controllers/admin/footer.controller');
 const {
     getMarketplaceListings,
     getPublicWebsiteDetails,
-    getPublicInhouseWebsites
+    getPublicInhouseWebsites,
+    getPublicSellerProfile
 } = require('../controllers/seller/website.controller');
 const {
     listPublicPackages,
@@ -48,6 +49,7 @@ router.get('/footer', fetchFooter);
 router.get('/marketplace', validate(listWebsitesQuerySchema), getMarketplaceListings);
 router.get('/marketplace/:slug', validate(websiteSlugParamSchema), getPublicWebsiteDetails);
 router.get('/inhouse-websites', validate(publicInhouseQuerySchema), getPublicInhouseWebsites);
+router.get('/sellers/:slug', getPublicSellerProfile);
 
 // 3. Public SEO Packages & Live Add-On Price Calculator
 router.get('/packages', listPublicPackages);
