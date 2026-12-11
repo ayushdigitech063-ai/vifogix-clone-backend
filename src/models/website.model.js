@@ -9,11 +9,7 @@ const websiteCategoryGroupSchema = new mongoose.Schema(
         },
         subCategories: {
             type: [String],
-            required: [true, 'At least 1 subcategory is required'],
-            validate: {
-                validator: (arr) => Array.isArray(arr) && arr.length > 0,
-                message: 'Each category must have at least 1 subcategory'
-            }
+            default: []
         }
     },
     { _id: false }
@@ -45,7 +41,7 @@ const websiteSchema = new mongoose.Schema(
         },
         categories: {
             type: [websiteCategoryGroupSchema],
-            required: [true, 'At least 1 category with subcategories is required'],
+            required: [true, 'At least 1 category is required'],
             validate: {
                 validator: (arr) => Array.isArray(arr) && arr.length > 0,
                 message: 'At least 1 category is required'

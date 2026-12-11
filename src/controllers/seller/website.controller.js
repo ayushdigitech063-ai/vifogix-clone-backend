@@ -17,7 +17,8 @@ const {
     createInhouseWebsiteByAdmin,
     getAdminInhouseWebsitesList,
     updateInhouseWebsiteByAdmin,
-    deleteInhouseWebsiteByAdmin
+    deleteInhouseWebsiteByAdmin,
+    getPublicSellerProfileBySlug
 } = require('../../services/website.service');
 
 const getMainCategories = asyncHandler(async (req, res) => {
@@ -280,6 +281,16 @@ const deleteInhouseWebsite = asyncHandler(async (req, res) => {
         data: {}
     });
 });
+const getPublicSellerProfile = asyncHandler(async (req, res) => {
+    const data = await getPublicSellerProfileBySlug(req.params.slug, req.query);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Seller public profile fetched successfully',
+        data
+    });
+});
 
 module.exports = {
     getMainCategories,
@@ -299,5 +310,6 @@ module.exports = {
     createInhouseWebsite,
     getAdminInhouseWebsites,
     updateInhouseWebsite,
-    deleteInhouseWebsite
+    deleteInhouseWebsite,
+    getPublicSellerProfile
 };

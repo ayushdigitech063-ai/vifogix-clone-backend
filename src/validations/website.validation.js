@@ -140,7 +140,7 @@ const domainFieldSchema = z
     })
     .transform((val) => sanitizeAndValidateDomain(val));
 
-// Reusable Helper: Single Category + Multiple SubCategories Group Item
+// Reusable Helper: Single Category (Required) + Multiple SubCategories (Optional) Group Item
 const categoryGroupItemSchema = z.object({
     category: z
         .string({
@@ -158,15 +158,15 @@ const categoryGroupItemSchema = z.object({
                 .min(2, 'Subcategory must be at least 2 characters long')
                 .max(80, 'Subcategory cannot exceed 80 characters'),
             {
-                error: 'Subcategories must be a list of strings',
-                required_error: 'At least 1 subcategory is required'
+                error: 'Subcategories must be a list of strings'
             }
         )
-        .min(1, 'Please select or enter at least 1 subcategory')
+        .optional()
+        .default([])
         .transform(deduplicatePreserveOrder)
 });
 
-// Reusable Helper: Multiple Categories with Multiple SubCategories (Supports JSON & multipart/form-data JSON string)
+// Reusable Helper: Multiple Categories with Optional Multiple SubCategories (Supports JSON & multipart/form-data JSON string)
 const categoriesWithSubsSchema = z.preprocess(
     (val) => {
         if (typeof val === 'string') {
@@ -184,9 +184,9 @@ const categoriesWithSubsSchema = z.preprocess(
     z
         .array(categoryGroupItemSchema, {
             error: 'Categories must be an array of { category, subCategories } objects',
-            required_error: 'At least 1 category with subcategories is required'
+            required_error: 'At least 1 category is required'
         })
-        .min(1, 'Please select or enter at least 1 category with subcategories')
+        .min(1, 'Please select or enter at least 1 category')
         .superRefine((items, ctx) => {
             const seen = new Set();
             items.forEach((item, idx) => {
@@ -203,7 +203,7 @@ const categoriesWithSubsSchema = z.preprocess(
         })
 );
 
-// 1. Add Single Website Schema (Multiple Categories + Multiple SubCategories + Multiple Countries & Languages)
+// 1. Add Single Website Schema (Multiple Categories + Optional SubCategories + Multiple Countries & Languages)
 const addWebsiteSchema = z.object({
     body: z
         .object({
@@ -382,7 +382,7 @@ const websiteIdParamSchema = z.object({
     })
 });
 
-// 5. Bulk CSV Row Validation Schema (Supports "Technology:SaaS,AI|Digital Marketing:SEO,Link Building")
+// 5. Bulk CSV Row Validation Schema (Supports "Technology:SaaS,AI|Digital Marketing:SEO" AND "Technology|Digital Marketing")
 const csvWebsiteRowSchema = z.object({
     domain: domainFieldSchema,
     countries: z.preprocess(
@@ -412,7 +412,7 @@ const csvWebsiteRowSchema = z.object({
                     return [];
                 }
             }
-            // Format: "Technology:SaaS,AI|Digital Marketing:SEO,Link Building"
+            // Format: "Technology:SaaS,AI|Digital Marketing:SEO" or "Technology|Digital Marketing"
             return trimmed
                 .split('|')
                 .map((groupStr) => groupStr.trim())
@@ -583,7 +583,7 @@ const getSubCategoriesQuerySchema = z.object({
     })
 });
 
-// 9. Seller: Update Website Schema (Supports Multiple Categories & SubCategories + Multiple Countries/Languages)
+// 9. Seller: Update Website Schema (Supports Multiple Categories & Optional SubCategories + Multiple Countries/Languages)
 const updateWebsiteSchema = z.object({
     params: z.object({
         slug: z
