@@ -1,5 +1,42 @@
 const mongoose = require('mongoose');
 
+const placementRequestSubSchema = new mongoose.Schema(
+    {
+        requestType: {
+            type: String,
+            enum: ['NONE', 'SPONSORED', 'TOP_SELLERS'],
+            default: 'NONE'
+        },
+        status: {
+            type: String,
+            enum: ['NONE', 'PENDING', 'APPROVED', 'REJECTED'],
+            default: 'NONE',
+            index: true
+        },
+        requestedAt: {
+            type: Date,
+            default: null
+        },
+        reviewedAt: {
+            type: Date,
+            default: null
+        },
+        sellerNote: {
+            type: String,
+            default: null,
+            trim: true,
+            maxlength: 500
+        },
+        adminNote: {
+            type: String,
+            default: null,
+            trim: true,
+            maxlength: 500
+        }
+    },
+    { _id: false }
+);
+
 const websiteListingSchema = new mongoose.Schema(
     {
         websiteId: {
@@ -55,14 +92,12 @@ const websiteListingSchema = new mongoose.Schema(
             trim: true
         },
 
-      
         description: {
             type: String,
             default: null,
             trim: true,
             maxlength: [1000, 'Description cannot exceed 1000 characters']
         },
-        // --- Restricted Niche Acceptance Flags (Default false = Not Allowed) ---
         allowAdult: {
             type: Boolean,
             default: false,
@@ -77,6 +112,34 @@ const websiteListingSchema = new mongoose.Schema(
             type: Boolean,
             default: false,
             index: true
+        },
+
+        // --- Sponsored Slots (Max 3), Top Buyers Display Order & Seller Placement Request ---
+        isSponsored: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        sponsoredOrder: {
+            type: Number,
+            default: null,
+            min: 1,
+            max: 3
+        },
+        displayOrder: {
+            type: Number,
+            default: null,
+            min: 1,
+            index: true
+        },
+        isOfferVisible: {
+            type: Boolean,
+            default: true,
+            index: true
+        },
+        placementRequest: {
+            type: placementRequestSubSchema,
+            default: () => ({})
         },
 
         isVerified: {
@@ -104,7 +167,6 @@ const websiteListingSchema = new mongoose.Schema(
 );
 
 websiteListingSchema.index({ websiteId: 1, sellerId: 1 }, { unique: true });
-
 websiteListingSchema.index({ websiteId: 1, status: 1, isVerified: 1, price: 1 });
 
 module.exports = mongoose.model('WebsiteListing', websiteListingSchema);

@@ -26,7 +26,7 @@ const generateUniqueCategorySlug = async (name) => {
 };
 
 // ============================================================================
-// 1. PUBLIC / SELLER: Get All Approved & Active Categories (Exact Old Format)
+// 1. PUBLIC / SELLER: Get All Approved & Active Categories
 // ============================================================================
 const getApprovedCategories = async () => {
     const categories = await Category.find({
@@ -43,7 +43,7 @@ const getApprovedCategories = async () => {
 };
 
 // ============================================================================
-// 2. PUBLIC / SELLER: Get Approved SubCategories by Category Name or Slug (Exact Old Format)
+// 2. PUBLIC / SELLER: Get Approved SubCategories by Category Name or Slug
 // ============================================================================
 const getApprovedSubCategoriesByCategory = async (categoryIdentifier) => {
     const queryValue = categoryIdentifier.trim();
@@ -74,10 +74,10 @@ const getApprovedSubCategoriesByCategory = async (categoryIdentifier) => {
 };
 
 // ============================================================================
-// 3. SELLER: Request New Category + SubCategories OR New SubCategories in Existing Category
+// 3. SELLER: Request New Category + Optional SubCategories OR New SubCategories in Existing Category
 // ============================================================================
 const requestCategoryOrSubCategories = async (sellerId, payload) => {
-    const { categoryId, categoryName, subCategories } = payload;
+    const { categoryId, categoryName, subCategories = [] } = payload;
 
     // CASE A: Existing Approved Category ke andar nayi SubCategories request karna
     if (categoryId) {
@@ -116,7 +116,7 @@ const requestCategoryOrSubCategories = async (sellerId, payload) => {
         return category;
     }
 
-    // CASE B: Bilkul nayi Category + SubCategories request karna
+    // CASE B: Bilkul nayi Category + Optional SubCategories request karna
     const existingCategory = await Category.findOne({ name: categoryName.trim() }).collation({
         locale: 'en',
         strength: 2
@@ -193,10 +193,10 @@ const getSellerCategoryRequests = async (sellerId) => {
 };
 
 // ============================================================================
-// 5. ADMIN: Create New Category + SubCategories (Auto-Approved)
+// 5. ADMIN: Create New Category + Optional SubCategories (Auto-Approved)
 // ============================================================================
 const adminCreateCategory = async (adminId, payload) => {
-    const { name, subCategories, isActive = true } = payload;
+    const { name, subCategories = [], isActive = true } = payload;
 
     const existing = await Category.findOne({ name: name.trim() }).collation({
         locale: 'en',
@@ -354,9 +354,9 @@ const adminReviewCategory = async (categoryId, payload) => {
 
         await category.save();
 
-        // Sync: Is rejected category par pending websites ko bhi auto-reject kar do
+        // Sync: Is rejected category par pending websites ko bhi auto-reject kar do (categories array schema)
         await Website.updateMany(
-            { category: category.name, status: 'PENDING_VERIFICATION' },
+            { 'categories.category': category.name, status: 'PENDING_VERIFICATION' },
             {
                 $set: {
                     status: 'REJECTED',
@@ -491,11 +491,12 @@ const adminUpdateCategory = async (categoryId, payload) => {
 
     await category.save();
 
-    // Sync: Agar category rename hui ho toh saari linked websites ka category name update kar do
+    // Sync: Agar category rename hui ho toh saari linked websites ke categories array mein naam update kar do
     if (oldCategoryName !== category.name) {
         await Website.updateMany(
-            { category: oldCategoryName },
-            { $set: { category: category.name } }
+            { 'categories.category': oldCategoryName },
+            { $set: { 'categories.$[elem].category': category.name } },
+            { arrayFilters: [{ 'elem.category': oldCategoryName }] }
         );
     }
 

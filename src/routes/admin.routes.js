@@ -35,6 +35,10 @@ const {
     getAllWebsitesForAdmin,
     getWebsiteDetailsForAdmin,
     updateWebsiteVerificationStatus,
+    getWebsitePlacementRequestsForAdmin,
+    handleReviewWebsitePlacementRequest,
+    getWebsiteManageDetailsForAdmin,
+    updateWebsiteOffersRanking,
     createInhouseWebsite,
     getAdminInhouseWebsites,
     updateInhouseWebsite,
@@ -78,6 +82,9 @@ const {
     adminListWebsitesQuerySchema,
     websiteSlugParamSchema,
     adminReviewWebsiteSchema,
+    adminPlacementRequestsQuerySchema,
+    adminReviewPlacementRequestSchema,
+    adminUpdateWebsiteOffersRankingSchema,
     adminCreateInhouseWebsiteSchema,
     adminUpdateInhouseWebsiteSchema
 } = require('../validations/website.validation');
@@ -223,8 +230,24 @@ router.patch(
     adminReviewSubCategory
 );
 
-// Admin Website Listing & Verification Section (Seller Websites)
+// Admin Website Listing & Verification Section (Seller Websites + Placement Requests + Master Ranking)
 router.get('/websites', validate(adminListWebsitesQuerySchema), getAllWebsitesForAdmin);
+router.get(
+    '/websites/placement-requests',
+    validate(adminPlacementRequestsQuerySchema),
+    getWebsitePlacementRequestsForAdmin
+);
+router.patch(
+    '/websites/placement-requests/:offerId',
+    validate(adminReviewPlacementRequestSchema),
+    handleReviewWebsitePlacementRequest
+);
+router.get('/websites/:slug/manage', validate(websiteSlugParamSchema), getWebsiteManageDetailsForAdmin);
+router.patch(
+    '/websites/:slug/offers-ranking',
+    validate(adminUpdateWebsiteOffersRankingSchema),
+    updateWebsiteOffersRanking
+);
 router.get('/websites/:slug', validate(websiteSlugParamSchema), getWebsiteDetailsForAdmin);
 router.patch('/websites/:slug/review', validate(adminReviewWebsiteSchema), updateWebsiteVerificationStatus);
 

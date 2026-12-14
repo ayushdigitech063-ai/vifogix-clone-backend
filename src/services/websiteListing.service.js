@@ -10,6 +10,46 @@ const buildWebsiteIdentifierQuery = (identifier) => {
     return isObjectId ? { _id: clean } : { slug: clean.toLowerCase() };
 };
 
+// Helper: Re-index Sponsored slots (1..3) sequentially if a sponsored listing is deactivated
+const reindexDomainSponsors = async (websiteId) => {
+    const [masterDoc, listingDocs] = await Promise.all([
+        Website.findById(websiteId).select('_id isSponsored sponsoredOrder createdAt'),
+        WebsiteListing.find({ websiteId }).select('_id isSponsored sponsoredOrder createdAt')
+    ]);
+
+    if (!masterDoc) return;
+
+    const allDocs = [masterDoc, ...listingDocs];
+    const sponsoredItems = allDocs
+        .filter((d) => d.isSponsored)
+        .sort(
+            (a, b) =>
+                (Number(a.sponsoredOrder) || 99) - (Number(b.sponsoredOrder) || 99) ||
+                new Date(a.createdAt) - new Date(b.createdAt)
+        );
+
+    sponsoredItems.forEach((doc, idx) => {
+        if (idx < 3) {
+            doc.isSponsored = true;
+            doc.sponsoredOrder = idx + 1;
+        } else {
+            doc.isSponsored = false;
+            doc.sponsoredOrder = null;
+        }
+    });
+
+    for (const doc of allDocs) {
+        if (!doc.isSponsored && doc.sponsoredOrder !== null) {
+            doc.sponsoredOrder = null;
+        }
+    }
+
+    await Promise.all([
+        masterDoc.save(),
+        ...listingDocs.map((doc) => doc.save())
+    ]);
+};
+
 // 1. Seller: Submit a competing listing on an already-registered domain
 const createWebsiteListing = async (sellerId, websiteIdentifier, listingData) => {
     const website = await Website.findOne(buildWebsiteIdentifierQuery(websiteIdentifier))
@@ -30,7 +70,7 @@ const createWebsiteListing = async (sellerId, websiteIdentifier, listingData) =>
     if (String(website.sellerId) === String(sellerId)) {
         throw ApiError(
             409,
-            `You are already the primary owner of '${website.domain}'. Please update your existing website listing instead.`
+            `You have already registered an offer for '${website.domain}'. Please update your existing website offer instead.`
         );
     }
 
@@ -96,7 +136,7 @@ const getSellerWebsiteListings = async (sellerId, { page = 1, limit = 10, status
         WebsiteListing.find(filter)
             .populate(
                 'websiteId',
-                'domain slug category subCategories country otherCountriesCount languages mozDA ahrefsDR semrushAS monthlyTraffic status isVerified'
+                'domain slug categories country otherCountriesCount languages mozDA ahrefsDR semrushAS monthlyTraffic status isVerified'
             )
             .sort({ createdAt: -1 })
             .skip(skip)
@@ -124,7 +164,7 @@ const getSellerWebsiteListingById = async (sellerId, listingId) => {
     })
         .populate(
             'websiteId',
-            'domain slug category subCategories country otherCountries otherCountriesCount languages mozDA ahrefsDR semrushAS monthlyTraffic status isVerified'
+            'domain slug categories country otherCountries otherCountriesCount languages mozDA ahrefsDR semrushAS monthlyTraffic status isVerified'
         )
         .select('-__v')
         .lean();
@@ -151,7 +191,13 @@ const updateSellerWebsiteListing = async (sellerId, listingId, updateData) => {
         throw ApiError(403, 'Suspended listing offers cannot be edited. Please contact support.');
     }
 
-    Object.assign(listing, updateData);
+    for (const [key, value] of Object.entries(updateData)) {
+        if (value !== undefined) {
+            listing[key] = value;
+        }
+    }
+
+    const wasSponsored = Boolean(listing.isSponsored);
 
     // Re-submit for verification if a previously rejected listing was updated
     if (listing.status === 'REJECTED') {
@@ -159,9 +205,15 @@ const updateSellerWebsiteListing = async (sellerId, listingId, updateData) => {
         listing.isVerified = false;
         listing.verifiedAt = null;
         listing.adminReviewNotes = null;
+        listing.isSponsored = false;
+        listing.sponsoredOrder = null;
     }
 
     await listing.save();
+
+    if (wasSponsored && listing.status !== 'ACTIVE' && listing.websiteId) {
+        await reindexDomainSponsors(listing.websiteId);
+    }
 
     return listing;
 };
@@ -193,7 +245,7 @@ const getAdminWebsiteListings = async ({
 
     const [listings, total, statusBreakdown] = await Promise.all([
         WebsiteListing.find(filter)
-            .populate('websiteId', 'domain slug category subCategories mozDA ahrefsDR status isVerified')
+            .populate('websiteId', 'domain slug categories mozDA ahrefsDR status isVerified')
             .populate('sellerId', 'name email role status isDeleted')
             .sort({ createdAt: -1 })
             .skip(skip)
@@ -241,6 +293,8 @@ const adminReviewWebsiteListing = async (listingId, { status, adminReviewNotes }
         throw ApiError(404, 'Website listing offer not found');
     }
 
+    const wasSponsored = Boolean(listing.isSponsored);
+
     if (status === 'ACTIVE') {
         if (!listing.websiteId || listing.websiteId.status !== 'ACTIVE' || !listing.websiteId.isVerified) {
             throw ApiError(
@@ -252,6 +306,8 @@ const adminReviewWebsiteListing = async (listingId, { status, adminReviewNotes }
         listing.verifiedAt = new Date();
     } else {
         listing.isVerified = false;
+        listing.isSponsored = false;
+        listing.sponsoredOrder = null;
     }
 
     listing.status = status;
@@ -260,6 +316,10 @@ const adminReviewWebsiteListing = async (listingId, { status, adminReviewNotes }
     }
 
     await listing.save();
+
+    if (wasSponsored && status !== 'ACTIVE' && listing.websiteId?._id) {
+        await reindexDomainSponsors(listing.websiteId._id);
+    }
 
     return listing;
 };

@@ -15,6 +15,43 @@ const websiteCategoryGroupSchema = new mongoose.Schema(
     { _id: false }
 );
 
+const placementRequestSubSchema = new mongoose.Schema(
+    {
+        requestType: {
+            type: String,
+            enum: ['NONE', 'SPONSORED', 'TOP_SELLERS'],
+            default: 'NONE'
+        },
+        status: {
+            type: String,
+            enum: ['NONE', 'PENDING', 'APPROVED', 'REJECTED'],
+            default: 'NONE',
+            index: true
+        },
+        requestedAt: {
+            type: Date,
+            default: null
+        },
+        reviewedAt: {
+            type: Date,
+            default: null
+        },
+        sellerNote: {
+            type: String,
+            default: null,
+            trim: true,
+            maxlength: 500
+        },
+        adminNote: {
+            type: String,
+            default: null,
+            trim: true,
+            maxlength: 500
+        }
+    },
+    { _id: false }
+);
+
 const websiteSchema = new mongoose.Schema(
     {
         sellerId: {
@@ -58,7 +95,6 @@ const websiteSchema = new mongoose.Schema(
             default: [],
             index: true
         },
-        // Auto-calculated from otherCountries.length for UI display (e.g., "United States +4 Others")
         otherCountriesCount: {
             type: Number,
             default: 0,
@@ -81,13 +117,12 @@ const websiteSchema = new mongoose.Schema(
         ahrefsDR: { type: Number, default: null, min: 0, max: 100 },
         semrushAS: { type: Number, default: null, min: 0, max: 100 },
 
-        // Existing traffic field + Semrush & Ahrefs split traffic for UI
         monthlyTraffic: { type: String, default: null },
-        semrushTraffic: { type: String, default: null }, // e.g., "120.8M"
-        ahrefsTraffic: { type: String, default: null },  // e.g., "75.9M"
+        semrushTraffic: { type: String, default: null },
+        ahrefsTraffic: { type: String, default: null },
 
-        followedBacklinks: { type: String, default: null },   // e.g., "266.8M"
-        noFollowedBacklinks: { type: String, default: null }, // e.g., "55.9M"
+        followedBacklinks: { type: String, default: null },
+        noFollowedBacklinks: { type: String, default: null },
 
         domainAge: { type: String, default: null },
 
@@ -97,7 +132,7 @@ const websiteSchema = new mongoose.Schema(
             min: 0
         },
 
-        // --- Primary Seller Commercial Terms & Pitch ---
+        // --- First Seller Commercial Terms & Pitch ---
         price: {
             type: Number,
             required: true,
@@ -142,7 +177,8 @@ const websiteSchema = new mongoose.Schema(
             trim: true,
             maxlength: [1000, 'Description cannot exceed 1000 characters']
         },
-        // --- Restricted Niche Acceptance Flags (Default false = Not Allowed) ---
+
+        // --- Restricted Niche Acceptance Flags ---
         allowAdult: {
             type: Boolean,
             default: false,
@@ -176,6 +212,34 @@ const websiteSchema = new mongoose.Schema(
             index: true
         },
 
+        // --- Sponsored Slots (Max 3), Top Buyers Display Order & Seller Placement Request ---
+        isSponsored: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        sponsoredOrder: {
+            type: Number,
+            default: null,
+            min: 1,
+            max: 3
+        },
+        displayOrder: {
+            type: Number,
+            default: null,
+            min: 1,
+            index: true
+        },
+        isOfferVisible: {
+            type: Boolean,
+            default: true,
+            index: true
+        },
+        placementRequest: {
+            type: placementRequestSubSchema,
+            default: () => ({})
+        },
+
         // --- Verification & Admin Status ---
         isVerified: {
             type: Boolean,
@@ -200,12 +264,9 @@ const websiteSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-// Marketplace filtering indexes (separate indexes on nested arrays to avoid MongoDB parallel array index error)
 websiteSchema.index({ 'categories.category': 1 });
 websiteSchema.index({ 'categories.subCategories': 1 });
 websiteSchema.index({ status: 1, price: 1 });
-
-// In-House & Landing Page compound index
 websiteSchema.index({ status: 1, isInhouse: 1, showOnLandingPage: 1, createdAt: -1 });
 
 module.exports = mongoose.models.Website || mongoose.model('Website', websiteSchema);
