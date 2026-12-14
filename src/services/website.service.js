@@ -20,6 +20,16 @@ const INHOUSE_CLOUDINARY_FOLDER = 'marketplace_inhouse_websites';
 
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const stripUndefinedFields = (obj = {}) => {
+    const cleaned = {};
+    for (const [key, value] of Object.entries(obj)) {
+        if (value !== undefined) {
+            cleaned[key] = value;
+        }
+    }
+    return cleaned;
+};
+
 const generateCategorySlugText = (text = '') =>
     String(text)
         .trim()
@@ -123,6 +133,13 @@ const formatSellerUnifiedWebsite = (doc, parentWebsite = null) => {
         allowGambling: doc.allowGambling ?? false,
         allowCasinoBetting: doc.allowCasinoBetting ?? false,
 
+        // Placement & Ranking Status
+        isSponsored: doc.isSponsored ?? false,
+        sponsoredOrder: doc.sponsoredOrder ?? null,
+        displayOrder: doc.displayOrder ?? null,
+        isOfferVisible: doc.isOfferVisible ?? true,
+        placementRequest: doc.placementRequest || { requestType: 'NONE', status: 'NONE' },
+
         // SEO Metrics & Traffic (Inherited from parent website for secondary listings)
         mozDA: domainSource.mozDA ?? null,
         ahrefsDR: domainSource.ahrefsDR ?? null,
@@ -143,6 +160,93 @@ const formatSellerUnifiedWebsite = (doc, parentWebsite = null) => {
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt
     };
+};
+
+// Reusable Helper: 3-Tier Comparator for Unified Offers
+// Tier 1: Sponsored Sellers (sponsoredOrder 1 -> 2 -> 3)
+// Tier 2: Top Sellers with manual displayOrder (1 -> 2 -> N)
+// Tier 3: Remaining Sellers sorted by creation time ascending (oldest/first registered first)
+const compareUnifiedOffers = (a, b) => {
+    const aSponsored = Boolean(a.isSponsored && a.sponsoredOrder != null);
+    const bSponsored = Boolean(b.isSponsored && b.sponsoredOrder != null);
+
+    if (aSponsored && bSponsored) {
+        return Number(a.sponsoredOrder) - Number(b.sponsoredOrder);
+    }
+    if (aSponsored) return -1;
+    if (bSponsored) return 1;
+
+    const aHasOrder = a.displayOrder !== null && a.displayOrder !== undefined;
+    const bHasOrder = b.displayOrder !== null && b.displayOrder !== undefined;
+
+    if (aHasOrder && bHasOrder) {
+        if (Number(a.displayOrder) !== Number(b.displayOrder)) {
+            return Number(a.displayOrder) - Number(b.displayOrder);
+        }
+        return new Date(a.createdAt) - new Date(b.createdAt);
+    }
+    if (aHasOrder) return -1;
+    if (bHasOrder) return 1;
+
+    return new Date(a.createdAt) - new Date(b.createdAt);
+};
+
+// Reusable Helper: Auto-reindex sponsoredOrder (1..3) and displayOrder (1..N) across Website + WebsiteListing for a domain
+const normalizeDomainOfferOrders = async (websiteId) => {
+    const [masterDoc, listingDocs] = await Promise.all([
+        Website.findById(websiteId).select('_id isSponsored sponsoredOrder displayOrder createdAt'),
+        WebsiteListing.find({ websiteId }).select('_id isSponsored sponsoredOrder displayOrder createdAt')
+    ]);
+
+    if (!masterDoc) return;
+
+    const allDocs = [
+        { type: 'WEBSITE', doc: masterDoc },
+        ...listingDocs.map((doc) => ({ type: 'LISTING', doc }))
+    ];
+
+    // 1. Re-index active sponsored slots sequentially (1, 2, 3) without gaps
+    const sponsoredItems = allDocs
+        .filter((item) => item.doc.isSponsored)
+        .sort(
+            (a, b) =>
+                (Number(a.doc.sponsoredOrder) || 99) - (Number(b.doc.sponsoredOrder) || 99) ||
+                new Date(a.doc.createdAt) - new Date(b.doc.createdAt)
+        );
+
+    sponsoredItems.forEach((item, idx) => {
+        if (idx < 3) {
+            item.doc.isSponsored = true;
+            item.doc.sponsoredOrder = idx + 1;
+        } else {
+            item.doc.isSponsored = false;
+            item.doc.sponsoredOrder = null;
+        }
+    });
+
+    for (const item of allDocs) {
+        if (!item.doc.isSponsored && item.doc.sponsoredOrder !== null) {
+            item.doc.sponsoredOrder = null;
+        }
+    }
+
+    // 2. Re-index manual displayOrder sequentially (1, 2, 3...) without gaps
+    const orderedItems = allDocs
+        .filter((item) => item.doc.displayOrder !== null && item.doc.displayOrder !== undefined)
+        .sort(
+            (a, b) =>
+                Number(a.doc.displayOrder) - Number(b.displayOrder) ||
+                new Date(a.doc.createdAt) - new Date(b.doc.createdAt)
+        );
+
+    orderedItems.forEach((item, idx) => {
+        item.doc.displayOrder = idx + 1;
+    });
+
+    await Promise.all([
+        masterDoc.save(),
+        ...listingDocs.map((doc) => doc.save())
+    ]);
 };
 
 // Reusable Helper: Apply nested categories + subCategories filter ($elemMatch when both provided)
@@ -318,7 +422,6 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         name: { $regex: new RegExp(`^${escapeRegex(cleanCatName)}$`, 'i') }
     });
 
-    // CASE 1: Category already exists in DB (APPROVED / PENDING / REJECTED)
     if (existingCategory) {
         if (existingCategory.status === 'REJECTED') {
             throw ApiError(
@@ -369,7 +472,6 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
                     normalizedSubCategories.push(matchedSub.name);
                 }
             } else {
-                // Custom SubCategory inside existing category -> push as PENDING for Admin approval
                 newPendingSubsToPush.push({
                     name: cleanSub,
                     slug: generateCategorySlugText(cleanSub),
@@ -400,7 +502,6 @@ const resolveOrRequestCategoryForWebsite = async (sellerId, categoryName, subCat
         };
     }
 
-    // CASE 2: Brand New Custom Category + Optional SubCategories -> Create PENDING Category for Admin
     const slug = await generateUniqueCategorySlug(cleanCatName);
     const cleanedSubNames = [...new Set(safeSubCategories.map((s) => String(s).trim()).filter(Boolean))];
 
@@ -560,7 +661,6 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         );
     }
 
-    // Validate Countries (First = Primary, Rest = otherCountries), Languages & Multiple Category Groups
     const [resolvedCountries, normalizedLanguages, resolvedCategoryGroups] = await Promise.all([
         validateAndNormalizeCountries(validatedData.countries),
         validateAndNormalizeLanguages(validatedData.languages),
@@ -579,7 +679,6 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         categories: resolvedCategoryGroups.categories,
         languages: normalizedLanguages,
 
-        // Commercial Details & Pitch
         price: validatedData.price,
         contentWritingPrice: validatedData.contentWritingPrice ?? 0,
         linkInsertionPrice: validatedData.linkInsertionPrice ?? null,
@@ -589,7 +688,6 @@ const addSingleWebsite = async (sellerId, validatedData) => {
         samplePostUrl: validatedData.samplePostUrl ?? null,
         description: validatedData.description ?? null,
 
-        // Restricted Niche Acceptance Flags
         allowAdult: validatedData.allowAdult ?? false,
         allowGambling: validatedData.allowGambling ?? false,
         allowCasinoBetting: validatedData.allowCasinoBetting ?? false,
@@ -638,7 +736,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     return;
                 }
 
-                // Support both new "categories" column ("Tech:SaaS,AI|Marketing:SEO") and legacy "category" + optional "subCategories" columns
                 const legacyCategory = rawRow.category ?? rawRow.Category;
                 const legacySubCategories = rawRow.subCategories ?? rawRow.SubCategories;
                 let categoriesInput = rawRow.categories ?? rawRow.Categories;
@@ -683,7 +780,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                     allowCasinoBetting: rawRow.allowCasinoBetting ?? rawRow.AllowCasinoBetting
                 };
 
-                // Skip completely blank rows
                 const hasAnyValue = Object.values(mappedInput).some(
                     (val) => val !== undefined && val !== null && String(val).trim() !== ''
                 );
@@ -783,7 +879,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                         existingMasterDocs.map((w) => [w.domain, w])
                     );
 
-                    // Build fast O(1) lookup maps for categories, countries, and languages
                     const approvedCategoryMap = new Map();
                     for (const catDoc of approvedCategories) {
                         const subMap = new Map(
@@ -825,7 +920,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
 
                         const existingMaster = existingMasterByDomainMap.get(cleanRowData.domain);
 
-                        // CASE 2 & CASE 3: Domain already exists on the platform
                         if (existingMaster) {
                             if (String(existingMaster.sellerId) === String(sellerId)) {
                                 parsingErrors.push({
@@ -881,7 +975,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             continue;
                         }
 
-                        // CASE 1: Brand new domain -> Validate countries
                         const normalizedCountries = [];
                         const invalidCountries = [];
                         for (const cName of rawCountries) {
@@ -903,7 +996,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             cleanRowData.otherCountriesCount = cleanRowData.otherCountries.length;
                         }
 
-                        // Validate languages
                         const normalizedLanguages = [];
                         const invalidLanguages = [];
                         for (const lName of cleanRowData.languages) {
@@ -923,7 +1015,6 @@ const processBulkCsvUpload = async (sellerId, filePath) => {
                             cleanRowData.languages = normalizedLanguages;
                         }
 
-                        // Validate multiple categories + optional subCategories per category
                         const normalizedCategoryGroups = [];
                         const categoryErrorMessages = [];
 
@@ -1063,7 +1154,6 @@ const getSellerWebsitesList = async (
         )
     ].filter(Boolean);
 
-    // Category & SubCategory filter
     const hasCategory = category && category !== 'All';
     const hasSubCategory = subCategory && subCategory !== 'All';
     if (hasCategory || hasSubCategory) {
@@ -1083,7 +1173,6 @@ const getSellerWebsitesList = async (
         );
     }
 
-    // Country filter
     if (country) {
         const countryLower = String(country).trim().toLowerCase();
         unifiedList = unifiedList.filter((item) => {
@@ -1095,7 +1184,6 @@ const getSellerWebsitesList = async (
         });
     }
 
-    // Language filter
     if (language) {
         const langLower = String(language).trim().toLowerCase();
         unifiedList = unifiedList.filter((item) =>
@@ -1103,7 +1191,6 @@ const getSellerWebsitesList = async (
         );
     }
 
-    // Domain Search filter
     if (search) {
         const searchLower = String(search).trim().toLowerCase();
         unifiedList = unifiedList.filter((item) =>
@@ -1198,7 +1285,6 @@ const getPublicMarketplaceList = async ({
         Website.countDocuments(filter)
     ]);
 
-    // Attach active competing listing counts & lowest starting price per website
     const websiteIds = websites.map((w) => w._id);
     const activeListingsStats =
         websiteIds.length > 0
@@ -1431,12 +1517,12 @@ const reviewAndVerifyWebsite = async (identifier, reviewData) => {
     }
 
     const { status, adminReviewNotes, categories, ...seoMetrics } = reviewData;
+    const wasSponsored = Boolean(website.isSponsored);
 
     if (categories) {
         website.categories = await validateAndNormalizeCategoryGroups(categories);
     }
 
-    // GUARDRAIL: Ensure all Categories & SubCategories are APPROVED before activating the website
     if (status === 'ACTIVE') {
         try {
             website.categories = await validateAndNormalizeCategoryGroups(website.categories);
@@ -1451,6 +1537,8 @@ const reviewAndVerifyWebsite = async (identifier, reviewData) => {
         website.verifiedAt = new Date();
     } else if (status === 'REJECTED' || status === 'PENDING_VERIFICATION' || status === 'SUSPENDED') {
         website.isVerified = false;
+        website.isSponsored = false;
+        website.sponsoredOrder = null;
     }
 
     website.status = status;
@@ -1466,10 +1554,15 @@ const reviewAndVerifyWebsite = async (identifier, reviewData) => {
 
     await website.save();
 
+    if (wasSponsored && status !== 'ACTIVE') {
+        await normalizeDomainOfferOrders(website._id);
+    }
+
     return website;
 };
 
-const getPublicWebsiteDetailsById = async (identifier) => {
+// Public Website Details + Right-Side Sponsored (Max 3) + Left-Side Paginated Top Sellers (3-Tier Sorted)
+const getPublicWebsiteDetailsById = async (identifier, { page = 1, limit = 10 } = {}) => {
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(identifier);
     const query = isObjectId ? { _id: identifier } : { slug: identifier.toLowerCase() };
 
@@ -1479,17 +1572,12 @@ const getPublicWebsiteDetailsById = async (identifier) => {
         isVerified: true
     })
         .select(
-            '-thumbnail -showOnLandingPage -adminReviewNotes -__v -isVerified -status -verifiedAt -createdAt -updatedAt'
+            '-thumbnail -showOnLandingPage -adminReviewNotes -__v -isVerified -status -verifiedAt -updatedAt'
         )
         .populate('sellerId', PUBLIC_SELLER_POPULATE_FIELDS)
         .lean();
 
-    if (
-        !website ||
-        !website.sellerId ||
-        website.sellerId.isDeleted ||
-        website.sellerId.status !== 'ACTIVE'
-    ) {
+    if (!website) {
         throw ApiError(404, 'Website not found or currently unavailable');
     }
 
@@ -1500,37 +1588,667 @@ const getPublicWebsiteDetailsById = async (identifier) => {
     })
         .select('-adminReviewNotes -__v -isVerified -status -verifiedAt -updatedAt')
         .populate('sellerId', PUBLIC_SELLER_POPULATE_FIELDS)
-        .sort({ price: 1, createdAt: 1 })
         .lean();
 
-    const competingListings = rawCompetingListings
-        .filter(
-            (item) =>
-                item.sellerId &&
-                !item.sellerId.isDeleted &&
-                item.sellerId.status === 'ACTIVE'
-        )
-        .map((item) => {
-            const { sellerId: competingSeller, ...offerDetails } = item;
-            return {
-                ...offerDetails,
-                seller: formatPublicSellerCard(competingSeller)
-            };
-        });
+    const unifiedOffers = [];
 
-    const allPrices = [website.price, ...competingListings.map((l) => l.price)];
+    // 1. First Seller Offer (from Website document) — included only if seller is active & offer is visible
+    if (
+        website.sellerId &&
+        !website.sellerId.isDeleted &&
+        website.sellerId.status === 'ACTIVE' &&
+        website.isOfferVisible !== false
+    ) {
+        unifiedOffers.push({
+            _id: website._id,
+            websiteId: website._id,
+            listingId: null,
+            offerSource: 'WEBSITE',
+            price: website.price,
+            contentWritingPrice: website.contentWritingPrice ?? 0,
+            linkInsertionPrice: website.linkInsertionPrice ?? null,
+            turnaroundDays: website.turnaroundDays,
+            maxLinksAllowed: website.maxLinksAllowed ?? 2,
+            linkType: website.linkType ?? 'DoFollow',
+            samplePostUrl: website.samplePostUrl ?? null,
+            description: website.description ?? null,
+            allowAdult: website.allowAdult ?? false,
+            allowGambling: website.allowGambling ?? false,
+            allowCasinoBetting: website.allowCasinoBetting ?? false,
+            isSponsored: Boolean(website.isSponsored),
+            sponsoredOrder: website.isSponsored ? website.sponsoredOrder ?? null : null,
+            displayOrder: website.displayOrder ?? null,
+            createdAt: website.createdAt,
+            seller: formatPublicSellerCard(website.sellerId)
+        });
+    }
+
+    // 2. Competing Sellers Offers (from WebsiteListing documents)
+    for (const item of rawCompetingListings) {
+        if (
+            !item.sellerId ||
+            item.sellerId.isDeleted ||
+            item.sellerId.status !== 'ACTIVE' ||
+            item.isOfferVisible === false
+        ) {
+            continue;
+        }
+
+        unifiedOffers.push({
+            _id: item._id,
+            websiteId: website._id,
+            listingId: item._id,
+            offerSource: 'LISTING',
+            price: item.price,
+            contentWritingPrice: item.contentWritingPrice ?? 0,
+            linkInsertionPrice: item.linkInsertionPrice ?? null,
+            turnaroundDays: item.turnaroundDays,
+            maxLinksAllowed: item.maxLinksAllowed ?? 2,
+            linkType: item.linkType ?? 'DoFollow',
+            samplePostUrl: item.samplePostUrl ?? null,
+            description: item.description ?? null,
+            allowAdult: item.allowAdult ?? false,
+            allowGambling: item.allowGambling ?? false,
+            allowCasinoBetting: item.allowCasinoBetting ?? false,
+            isSponsored: Boolean(item.isSponsored),
+            sponsoredOrder: item.isSponsored ? item.sponsoredOrder ?? null : null,
+            displayOrder: item.displayOrder ?? null,
+            createdAt: item.createdAt,
+            seller: formatPublicSellerCard(item.sellerId)
+        });
+    }
+
+    if (unifiedOffers.length === 0) {
+        throw ApiError(404, 'Website not found or currently unavailable');
+    }
+
+    // Sort all offers using exact 3-tier priority (Sponsored 1..3 -> Display Order 1..N -> Creation Time ASC)
+    unifiedOffers.sort(compareUnifiedOffers);
+
+    // Right-Side Sponsored Sellers (Max 3 boxes, ordered 1 -> 2 -> 3)
+    const sponsoredSellers = unifiedOffers
+        .filter((offer) => offer.isSponsored && offer.sponsoredOrder != null)
+        .slice(0, 3);
+
+    // Default Active Offer for Top Header Pricing & Fallback Right Box:
+    // Priority: Sponsor 1 -> Top Sellers #1 -> First/Oldest Seller
+    const defaultSelectedOffer =
+        sponsoredSellers.length > 0 ? sponsoredSellers[0] : unifiedOffers[0];
+
+    const allPrices = unifiedOffers.map((offer) => Number(offer.price));
     const startingPrice = Math.min(...allPrices);
 
-    const { sellerId, ...websiteDetails } = website;
+    // Left-Side "Top Sellers" Paginated List (Sponsored at top -> Display Order -> Creation Time)
+    const numericPage = Math.max(1, Number(page) || 1);
+    const numericLimit = Math.max(1, Number(limit) || 10);
+    const totalOffers = unifiedOffers.length;
+    const skip = (numericPage - 1) * numericLimit;
+    const paginatedTopSellers = unifiedOffers.slice(skip, skip + numericLimit);
+
+    const {
+        sellerId,
+        isSponsored,
+        sponsoredOrder,
+        displayOrder,
+        isOfferVisible,
+        placementRequest,
+        createdAt,
+        ...domainBaseDetails
+    } = website;
 
     return {
-        ...websiteDetails,
-        seller: formatPublicSellerCard(sellerId),
-        competingListingsCount: competingListings.length,
-        totalSellersCount: 1 + competingListings.length,
+        ...domainBaseDetails,
+        // Active headline pricing dynamically reflects Sponsor 1 (or Top Sellers #1 / initial seller if 0 sponsors)
+        price: defaultSelectedOffer.price,
+        contentWritingPrice: defaultSelectedOffer.contentWritingPrice,
+        linkInsertionPrice: defaultSelectedOffer.linkInsertionPrice,
+        turnaroundDays: defaultSelectedOffer.turnaroundDays,
+        maxLinksAllowed: defaultSelectedOffer.maxLinksAllowed,
+        linkType: defaultSelectedOffer.linkType,
+        samplePostUrl: defaultSelectedOffer.samplePostUrl,
+        description: defaultSelectedOffer.description,
+        allowAdult: defaultSelectedOffer.allowAdult,
+        allowGambling: defaultSelectedOffer.allowGambling,
+        allowCasinoBetting: defaultSelectedOffer.allowCasinoBetting,
+
+        // Default featured offer + Right-side Sponsored slots (Max 3)
+        defaultSelectedOffer,
+        sponsoredSellers,
+        sponsoredCount: sponsoredSellers.length,
+
+        // Marketplace stats
+        totalSellersCount: totalOffers,
         startingPrice,
-        listings: competingListings
+
+        // Left-side Paginated "Top Sellers" list
+        topSellers: {
+            items: paginatedTopSellers,
+            pagination: {
+                total: totalOffers,
+                page: numericPage,
+                limit: numericLimit,
+                totalPages: Math.ceil(totalOffers / numericLimit)
+            }
+        }
     };
+};
+
+// ============================================================================
+// SELLER PLACEMENT REQUEST (SPONSORED / TOP_SELLERS) & ADMIN MASTER CONTROL
+// ============================================================================
+
+// Seller: Submit Sponsored or Top Sellers placement request for own active offer
+const requestWebsitePlacement = async (sellerId, identifier, { requestType, sellerNote }) => {
+    const clean = String(identifier).trim();
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(clean);
+    const websiteLookup = isObjectId ? { _id: clean } : { slug: clean.toLowerCase() };
+
+    let targetDoc = await Website.findOne({ ...websiteLookup, sellerId });
+
+    if (!targetDoc) {
+        const parentWebsite = await Website.findOne(websiteLookup).select('_id').lean();
+        if (parentWebsite) {
+            targetDoc = await WebsiteListing.findOne({ websiteId: parentWebsite._id, sellerId });
+        } else if (isObjectId) {
+            targetDoc = await WebsiteListing.findOne({ _id: clean, sellerId });
+        }
+    }
+
+    if (!targetDoc) {
+        throw ApiError(404, 'Website offer not found');
+    }
+
+    if (targetDoc.status !== 'ACTIVE' || !targetDoc.isVerified) {
+        throw ApiError(
+            400,
+            'Only active and verified website listings can request Sponsored or Top Sellers placement.'
+        );
+    }
+
+    if (targetDoc.placementRequest?.status === 'PENDING') {
+        throw ApiError(
+            409,
+            `You already have a pending ${targetDoc.placementRequest.requestType} placement request for this website.`
+        );
+    }
+
+    if (requestType === 'SPONSORED' && targetDoc.isSponsored) {
+        throw ApiError(400, 'This website listing is already a Sponsored listing.');
+    }
+
+    if (
+        requestType === 'TOP_SELLERS' &&
+        targetDoc.displayOrder !== null &&
+        targetDoc.displayOrder !== undefined
+    ) {
+        throw ApiError(400, 'This website listing is already ranked in Top Sellers.');
+    }
+
+    targetDoc.placementRequest = {
+        requestType,
+        status: 'PENDING',
+        requestedAt: new Date(),
+        reviewedAt: null,
+        sellerNote: sellerNote || null,
+        adminNote: null
+    };
+
+    await targetDoc.save();
+
+    return {
+        offerId: targetDoc._id,
+        placementRequest: targetDoc.placementRequest
+    };
+};
+
+// Admin: List all Seller Placement Requests across Website & WebsiteListing
+const getAdminWebsitePlacementRequests = async ({
+    page = 1,
+    limit = 10,
+    status,
+    requestType,
+    search
+}) => {
+    const baseFilter = {
+        'placementRequest.requestType': { $in: ['SPONSORED', 'TOP_SELLERS'] },
+        'placementRequest.status': status || { $in: ['PENDING', 'APPROVED', 'REJECTED'] }
+    };
+
+    if (requestType) {
+        baseFilter['placementRequest.requestType'] = requestType;
+    }
+
+    const [primaryRequests, secondaryRequests] = await Promise.all([
+        Website.find(baseFilter)
+            .select('_id domain slug price turnaroundDays status isVerified isSponsored sponsoredOrder displayOrder placementRequest sellerId')
+            .populate('sellerId', 'name companyName email slug avatar')
+            .lean(),
+        WebsiteListing.find(baseFilter)
+            .select('_id websiteId price turnaroundDays status isVerified isSponsored sponsoredOrder displayOrder placementRequest sellerId')
+            .populate('sellerId', 'name companyName email slug avatar')
+            .lean()
+    ]);
+
+    const parentIds = secondaryRequests.map((item) => item.websiteId).filter(Boolean);
+    const parentWebsites =
+        parentIds.length > 0
+            ? await Website.find({ _id: { $in: parentIds } }).select('_id domain slug').lean()
+            : [];
+
+    const parentMap = new Map(parentWebsites.map((w) => [String(w._id), w]));
+
+    let combined = [
+        ...primaryRequests.map((doc) => ({
+            offerId: doc._id,
+            websiteId: doc._id,
+            offerSource: 'WEBSITE',
+            domain: doc.domain,
+            slug: doc.slug,
+            price: doc.price,
+            turnaroundDays: doc.turnaroundDays,
+            offerStatus: doc.status,
+            isSponsored: doc.isSponsored ?? false,
+            sponsoredOrder: doc.sponsoredOrder ?? null,
+            displayOrder: doc.displayOrder ?? null,
+            seller: doc.sellerId,
+            placementRequest: doc.placementRequest
+        })),
+        ...secondaryRequests
+            .map((doc) => {
+                const parent = parentMap.get(String(doc.websiteId));
+                if (!parent) return null;
+                return {
+                    offerId: doc._id,
+                    websiteId: parent._id,
+                    offerSource: 'LISTING',
+                    domain: parent.domain,
+                    slug: parent.slug,
+                    price: doc.price,
+                    turnaroundDays: doc.turnaroundDays,
+                    offerStatus: doc.status,
+                    isSponsored: doc.isSponsored ?? false,
+                    sponsoredOrder: doc.sponsoredOrder ?? null,
+                    displayOrder: doc.displayOrder ?? null,
+                    seller: doc.sellerId,
+                    placementRequest: doc.placementRequest
+                };
+            })
+            .filter(Boolean)
+    ];
+
+    if (search) {
+        const q = String(search).trim().toLowerCase();
+        combined = combined.filter(
+            (item) =>
+                String(item.domain || '').toLowerCase().includes(q) ||
+                String(item.seller?.name || '').toLowerCase().includes(q) ||
+                String(item.seller?.email || '').toLowerCase().includes(q)
+        );
+    }
+
+    combined.sort(
+        (a, b) =>
+            new Date(b.placementRequest?.requestedAt || 0) -
+            new Date(a.placementRequest?.requestedAt || 0)
+    );
+
+    const numericPage = Math.max(1, Number(page) || 1);
+    const numericLimit = Math.max(1, Number(limit) || 10);
+    const total = combined.length;
+    const skip = (numericPage - 1) * numericLimit;
+
+    return {
+        requests: combined.slice(skip, skip + numericLimit),
+        pagination: {
+            total,
+            page: numericPage,
+            limit: numericLimit,
+            totalPages: Math.ceil(total / numericLimit)
+        }
+    };
+};
+
+// Admin: Approve or Reject a Seller Placement Request
+const reviewWebsitePlacementRequest = async (offerId, { action, slotOrOrder, adminNote }) => {
+    let offerSource = 'WEBSITE';
+    let targetDoc = await Website.findById(offerId);
+    let masterWebsiteId = targetDoc?._id;
+
+    if (!targetDoc) {
+        targetDoc = await WebsiteListing.findById(offerId);
+        offerSource = 'LISTING';
+        masterWebsiteId = targetDoc?.websiteId;
+    }
+
+    if (!targetDoc) {
+        throw ApiError(404, 'Website offer not found');
+    }
+
+    const reqType = targetDoc.placementRequest?.requestType;
+    if (!reqType || reqType === 'NONE' || targetDoc.placementRequest?.status !== 'PENDING') {
+        throw ApiError(400, 'No pending placement request found for this offer');
+    }
+
+    if (action === 'REJECT') {
+        targetDoc.placementRequest.status = 'REJECTED';
+        targetDoc.placementRequest.reviewedAt = new Date();
+        targetDoc.placementRequest.adminNote = adminNote || null;
+        await targetDoc.save();
+
+        return {
+            offerId: targetDoc._id,
+            offerSource,
+            placementRequest: targetDoc.placementRequest
+        };
+    }
+
+    // action === 'APPROVE'
+    if (targetDoc.status !== 'ACTIVE' || !targetDoc.isVerified) {
+        throw ApiError(400, 'Cannot approve placement request because this offer is not active.');
+    }
+
+    if (reqType === 'SPONSORED') {
+        const [primarySponsors, secondarySponsors] = await Promise.all([
+            Website.countDocuments({ _id: masterWebsiteId, isSponsored: true }),
+            WebsiteListing.countDocuments({ websiteId: masterWebsiteId, isSponsored: true })
+        ]);
+
+        const totalSponsors = primarySponsors + secondarySponsors;
+        if (!targetDoc.isSponsored && totalSponsors >= 3) {
+            throw ApiError(
+                400,
+                'Maximum 3 Sponsored sellers are already active for this website. Remove an existing sponsor first.'
+            );
+        }
+
+        const targetSlot = slotOrOrder ? Math.min(3, Math.max(1, Number(slotOrOrder))) : totalSponsors + 1;
+
+        const [masterDoc, listingDocs] = await Promise.all([
+            Website.findById(masterWebsiteId),
+            WebsiteListing.find({ websiteId: masterWebsiteId })
+        ]);
+
+        for (const d of [masterDoc, ...listingDocs]) {
+            if (d && String(d._id) !== String(targetDoc._id) && d.isSponsored && d.sponsoredOrder >= targetSlot) {
+                d.sponsoredOrder = Math.min(3, d.sponsoredOrder + 1);
+                await d.save();
+            }
+        }
+
+        targetDoc.isSponsored = true;
+        targetDoc.sponsoredOrder = targetSlot;
+        targetDoc.isOfferVisible = true;
+    } else if (reqType === 'TOP_SELLERS') {
+        const targetOrder = slotOrOrder ? Math.max(1, Number(slotOrOrder)) : 1;
+
+        const [masterDoc, listingDocs] = await Promise.all([
+            Website.findById(masterWebsiteId),
+            WebsiteListing.find({ websiteId: masterWebsiteId })
+        ]);
+
+        for (const d of [masterDoc, ...listingDocs]) {
+            if (
+                d &&
+                String(d._id) !== String(targetDoc._id) &&
+                d.displayOrder !== null &&
+                d.displayOrder !== undefined &&
+                d.displayOrder >= targetOrder
+            ) {
+                d.displayOrder = d.displayOrder + 1;
+                await d.save();
+            }
+        }
+
+        targetDoc.displayOrder = targetOrder;
+        targetDoc.isOfferVisible = true;
+    }
+
+    targetDoc.placementRequest.status = 'APPROVED';
+    targetDoc.placementRequest.reviewedAt = new Date();
+    targetDoc.placementRequest.adminNote = adminNote || null;
+
+    await targetDoc.save();
+    await normalizeDomainOfferOrders(masterWebsiteId);
+
+    return {
+        offerId: targetDoc._id,
+        offerSource,
+        isSponsored: targetDoc.isSponsored,
+        sponsoredOrder: targetDoc.sponsoredOrder,
+        displayOrder: targetDoc.displayOrder,
+        placementRequest: targetDoc.placementRequest
+    };
+};
+
+// Admin Master Control View: Get Full Website Details + All Sellers & Placement States
+const getAdminWebsiteManageDetails = async (identifier) => {
+    const website = await Website.findOne(buildWebsiteIdentifierQuery(identifier))
+        .populate('sellerId', 'name companyName email slug avatar status isDeleted createdAt')
+        .lean();
+
+    if (!website) {
+        throw ApiError(404, 'Website not found');
+    }
+
+    const competingListings = await WebsiteListing.find({ websiteId: website._id })
+        .populate('sellerId', 'name companyName email slug avatar status isDeleted createdAt')
+        .lean();
+
+    const allSellers = [
+        {
+            offerId: website._id,
+            websiteId: website._id,
+            listingId: null,
+            offerSource: 'WEBSITE',
+            seller: website.sellerId,
+            price: website.price,
+            contentWritingPrice: website.contentWritingPrice ?? 0,
+            linkInsertionPrice: website.linkInsertionPrice ?? null,
+            turnaroundDays: website.turnaroundDays,
+            maxLinksAllowed: website.maxLinksAllowed ?? 2,
+            linkType: website.linkType ?? 'DoFollow',
+            samplePostUrl: website.samplePostUrl ?? null,
+            description: website.description ?? null,
+            allowAdult: website.allowAdult ?? false,
+            allowGambling: website.allowGambling ?? false,
+            allowCasinoBetting: website.allowCasinoBetting ?? false,
+            status: website.status,
+            isVerified: website.isVerified,
+            isOfferVisible: website.isOfferVisible ?? true,
+            isSponsored: website.isSponsored ?? false,
+            sponsoredOrder: website.sponsoredOrder ?? null,
+            displayOrder: website.displayOrder ?? null,
+            placementRequest: website.placementRequest || { requestType: 'NONE', status: 'NONE' },
+            adminReviewNotes: website.adminReviewNotes ?? null,
+            createdAt: website.createdAt
+        },
+        ...competingListings.map((item) => ({
+            offerId: item._id,
+            websiteId: website._id,
+            listingId: item._id,
+            offerSource: 'LISTING',
+            seller: item.sellerId,
+            price: item.price,
+            contentWritingPrice: item.contentWritingPrice ?? 0,
+            linkInsertionPrice: item.linkInsertionPrice ?? null,
+            turnaroundDays: item.turnaroundDays,
+            maxLinksAllowed: item.maxLinksAllowed ?? 2,
+            linkType: item.linkType ?? 'DoFollow',
+            samplePostUrl: item.samplePostUrl ?? null,
+            description: item.description ?? null,
+            allowAdult: item.allowAdult ?? false,
+            allowGambling: item.allowGambling ?? false,
+            allowCasinoBetting: item.allowCasinoBetting ?? false,
+            status: item.status,
+            isVerified: item.isVerified,
+            isOfferVisible: item.isOfferVisible ?? true,
+            isSponsored: item.isSponsored ?? false,
+            sponsoredOrder: item.sponsoredOrder ?? null,
+            displayOrder: item.displayOrder ?? null,
+            placementRequest: item.placementRequest || { requestType: 'NONE', status: 'NONE' },
+            adminReviewNotes: item.adminReviewNotes ?? null,
+            createdAt: item.createdAt
+        }))
+    ].sort(compareUnifiedOffers);
+
+    const summary = {
+        totalSellers: allSellers.length,
+        activeSellersCount: allSellers.filter((s) => s.status === 'ACTIVE' && s.isVerified).length,
+        pendingSellersCount: allSellers.filter((s) => s.status === 'PENDING_VERIFICATION').length,
+        sponsoredCount: allSellers.filter((s) => s.isSponsored).length,
+        topSellersCount: allSellers.filter((s) => s.displayOrder !== null && s.displayOrder !== undefined).length
+    };
+
+    return {
+        domainInfo: {
+            _id: website._id,
+            domain: website.domain,
+            slug: website.slug,
+            categories: website.categories,
+            country: website.country,
+            otherCountries: website.otherCountries,
+            otherCountriesCount: website.otherCountriesCount,
+            languages: website.languages,
+            mozDA: website.mozDA,
+            ahrefsDR: website.ahrefsDR,
+            semrushAS: website.semrushAS,
+            monthlyTraffic: website.monthlyTraffic,
+            semrushTraffic: website.semrushTraffic,
+            ahrefsTraffic: website.ahrefsTraffic,
+            followedBacklinks: website.followedBacklinks,
+            noFollowedBacklinks: website.noFollowedBacklinks,
+            domainAge: website.domainAge,
+            totalDeals: website.totalDeals,
+            status: website.status,
+            isVerified: website.isVerified,
+            isInhouse: website.isInhouse,
+            showOnLandingPage: website.showOnLandingPage,
+            createdAt: website.createdAt
+        },
+        summary,
+        sellers: allSellers
+    };
+};
+
+// Admin Master Control Update: Assign/Remove Sponsored (Max 3), Display Order, Visibility, Status & Pricing
+const updateAdminWebsiteOffersRanking = async (identifier, { offers = [] }) => {
+    const masterWebsite = await Website.findOne(buildWebsiteIdentifierQuery(identifier));
+    if (!masterWebsite) {
+        throw ApiError(404, 'Website not found');
+    }
+
+    const competingListings = await WebsiteListing.find({ websiteId: masterWebsite._id });
+
+    const docMap = new Map();
+    docMap.set(String(masterWebsite._id), { type: 'WEBSITE', doc: masterWebsite });
+    for (const listing of competingListings) {
+        docMap.set(String(listing._id), { type: 'LISTING', doc: listing });
+    }
+
+    for (const updateItem of offers) {
+        const entry = docMap.get(String(updateItem.offerId));
+        if (!entry) {
+            throw ApiError(404, `Offer '${updateItem.offerId}' does not belong to this website`);
+        }
+
+        const { doc } = entry;
+
+        if (updateItem.status !== undefined) {
+            if (updateItem.status === 'ACTIVE') {
+                if (entry.type === 'WEBSITE') {
+                    try {
+                        doc.categories = await validateAndNormalizeCategoryGroups(doc.categories);
+                    } catch (err) {
+                        throw ApiError(
+                            400,
+                            'Cannot activate website until all its categories and subcategories are approved first.'
+                        );
+                    }
+                } else if (masterWebsite.status !== 'ACTIVE' || !masterWebsite.isVerified) {
+                    throw ApiError(
+                        400,
+                        'Cannot activate competing listing until the master website is active first.'
+                    );
+                }
+                doc.isVerified = true;
+                doc.verifiedAt = new Date();
+            } else {
+                doc.isVerified = false;
+                doc.isSponsored = false;
+                doc.sponsoredOrder = null;
+            }
+            doc.status = updateItem.status;
+        }
+
+        if (updateItem.isOfferVisible !== undefined) {
+            doc.isOfferVisible = updateItem.isOfferVisible;
+            if (!updateItem.isOfferVisible) {
+                doc.isSponsored = false;
+                doc.sponsoredOrder = null;
+            }
+        }
+
+        if (updateItem.isSponsored !== undefined) {
+            if (updateItem.isSponsored) {
+                if (doc.status !== 'ACTIVE' || !doc.isVerified || doc.isOfferVisible === false) {
+                    throw ApiError(400, 'Only active and visible offers can be marked as Sponsored.');
+                }
+                doc.isSponsored = true;
+                doc.sponsoredOrder = updateItem.sponsoredOrder ?? doc.sponsoredOrder ?? 3;
+            } else {
+                doc.isSponsored = false;
+                doc.sponsoredOrder = null;
+            }
+        } else if (updateItem.sponsoredOrder !== undefined) {
+            if (updateItem.sponsoredOrder === null) {
+                doc.isSponsored = false;
+                doc.sponsoredOrder = null;
+            } else {
+                if (doc.status !== 'ACTIVE' || !doc.isVerified || doc.isOfferVisible === false) {
+                    throw ApiError(400, 'Only active and visible offers can be assigned a Sponsored slot.');
+                }
+                doc.isSponsored = true;
+                doc.sponsoredOrder = updateItem.sponsoredOrder;
+            }
+        }
+
+        if (updateItem.displayOrder !== undefined) {
+            doc.displayOrder = updateItem.displayOrder;
+        }
+
+        if (updateItem.price !== undefined) doc.price = updateItem.price;
+        if (updateItem.contentWritingPrice !== undefined) {
+            doc.contentWritingPrice = updateItem.contentWritingPrice;
+        }
+        if (updateItem.linkInsertionPrice !== undefined) {
+            doc.linkInsertionPrice = updateItem.linkInsertionPrice;
+        }
+        if (updateItem.turnaroundDays !== undefined) {
+            doc.turnaroundDays = updateItem.turnaroundDays;
+        }
+        if (updateItem.adminReviewNotes !== undefined) {
+            doc.adminReviewNotes = updateItem.adminReviewNotes;
+        }
+    }
+
+    const allCurrentDocs = [masterWebsite, ...competingListings];
+    const sponsoredDocs = allCurrentDocs.filter((d) => d.isSponsored);
+
+    if (sponsoredDocs.length > 3) {
+        throw ApiError(
+            400,
+            'Maximum 3 Sponsored sellers are allowed per website. Please un-sponsor an existing slot first.'
+        );
+    }
+
+    await Promise.all([
+        masterWebsite.save(),
+        ...competingListings.map((doc) => doc.save())
+    ]);
+
+    await normalizeDomainOfferOrders(masterWebsite._id);
+
+    return getAdminWebsiteManageDetails(masterWebsite._id);
 };
 
 const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
@@ -1540,7 +2258,7 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
         ? { _id: cleanIdentifier }
         : { slug: cleanIdentifier.toLowerCase() };
 
-    // 1. Pehle sellerId + (slug ya websiteId) se Primary Website check karein
+    // 1. Primary Website Offer owned by this Seller
     const website = await Website.findOne({
         ...websiteLookup,
         sellerId
@@ -1552,47 +2270,58 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
         }
 
         let hasPendingCategory = false;
+        const { isCustomCategory, countries, languages, categories, ...rawRest } = updateData;
+        const cleanUpdateData = stripUndefinedFields(rawRest);
 
-        if (updateData.categories) {
+        if (categories !== undefined) {
             const resolvedCategoryGroups = await resolveOrRequestCategoryGroupsForWebsite(
                 sellerId,
-                updateData.categories
+                categories
             );
-            updateData.categories = resolvedCategoryGroups.categories;
+            cleanUpdateData.categories = resolvedCategoryGroups.categories;
             hasPendingCategory =
                 resolvedCategoryGroups.categoryApproval.isNewCategoryRequested ||
                 resolvedCategoryGroups.categoryApproval.hasPendingSubCategories;
         }
 
-        const { isCustomCategory, countries, languages, ...cleanUpdateData } = updateData;
-
-        if (countries) {
+        if (countries !== undefined) {
             const resolvedCountries = await validateAndNormalizeCountries(countries);
             cleanUpdateData.country = resolvedCountries.country;
             cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
             cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
         }
 
-        if (languages) {
+        if (languages !== undefined) {
             cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
         }
 
         Object.assign(website, cleanUpdateData);
 
-        // Re-submit for verification if a REJECTED listing was fixed OR a new PENDING custom category/subcategory was added
+        const wasSponsored = Boolean(website.isSponsored);
         if (website.status === 'REJECTED' || hasPendingCategory) {
             website.status = 'PENDING_VERIFICATION';
             website.isVerified = false;
             website.verifiedAt = null;
             website.adminReviewNotes = null;
+            website.isSponsored = false;
+            website.sponsoredOrder = null;
         }
 
         await website.save();
 
-        return formatSellerUnifiedWebsite(website.toObject());
+        if (wasSponsored && website.status !== 'ACTIVE') {
+            await normalizeDomainOfferOrders(website._id);
+        }
+
+        return {
+            ...formatSellerUnifiedWebsite(website.toObject()),
+            listingId: null,
+            offerSource: 'WEBSITE',
+            canEditDomainDetails: true
+        };
     }
 
-    // 2. Warna slug ya websiteId se parent Website dhundh kar sellerId + websiteId se WebsiteListing update karein
+    // 2. Competing WebsiteListing Offer owned by this Seller (by website slug, website _id, or listing _id)
     let parentWebsite = await Website.findOne(websiteLookup)
         .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
         .lean();
@@ -1616,7 +2345,11 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
         }
     }
 
-    if (secondaryListing && parentWebsite) {
+    if (secondaryListing) {
+        if (!parentWebsite) {
+            throw ApiError(404, 'Parent website for this listing is no longer available');
+        }
+
         if (secondaryListing.status === 'SUSPENDED') {
             throw ApiError(403, 'Suspended website listings cannot be edited. Please contact support.');
         }
@@ -1635,22 +2368,43 @@ const updateSellerWebsiteById = async (sellerId, identifier, updateData) => {
             'allowCasinoBetting'
         ];
 
+        let hasAnyOfferChange = false;
         for (const field of allowedOfferFields) {
             if (updateData[field] !== undefined) {
                 secondaryListing[field] = updateData[field];
+                hasAnyOfferChange = true;
             }
         }
 
+        if (!hasAnyOfferChange) {
+            throw ApiError(
+                400,
+                'Domain-level attributes (categories, countries, languages, SEO metrics) cannot be edited on a competing listing. You can only update your commercial offer fields.'
+            );
+        }
+
+        const wasSponsored = Boolean(secondaryListing.isSponsored);
         if (secondaryListing.status === 'REJECTED') {
             secondaryListing.status = 'PENDING_VERIFICATION';
             secondaryListing.isVerified = false;
             secondaryListing.verifiedAt = null;
             secondaryListing.adminReviewNotes = null;
+            secondaryListing.isSponsored = false;
+            secondaryListing.sponsoredOrder = null;
         }
 
         await secondaryListing.save();
 
-        return formatSellerUnifiedWebsite(secondaryListing.toObject(), parentWebsite);
+        if (wasSponsored && secondaryListing.status !== 'ACTIVE') {
+            await normalizeDomainOfferOrders(parentWebsite._id);
+        }
+
+        return {
+            ...formatSellerUnifiedWebsite(secondaryListing.toObject(), parentWebsite),
+            listingId: secondaryListing._id,
+            offerSource: 'LISTING',
+            canEditDomainDetails: false
+        };
     }
 
     throw ApiError(404, 'Website listing not found');
@@ -1663,7 +2417,6 @@ const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
         ? { _id: cleanIdentifier }
         : { slug: cleanIdentifier.toLowerCase() };
 
-    // 1. Pehle sellerId + (slug ya websiteId) se Primary Website check karein
     const website = await Website.findOne({
         ...websiteLookup,
         sellerId
@@ -1672,10 +2425,14 @@ const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
         .lean();
 
     if (website) {
-        return formatSellerUnifiedWebsite(website);
+        return {
+            ...formatSellerUnifiedWebsite(website),
+            listingId: null,
+            offerSource: 'WEBSITE',
+            canEditDomainDetails: true
+        };
     }
 
-    // 2. Warna slug ya websiteId se parent Website dhundh kar sellerId + websiteId se WebsiteListing return karein
     let parentWebsite = await Website.findOne(websiteLookup)
         .select(`_id ${PARENT_WEBSITE_INHERIT_FIELDS}`)
         .lean();
@@ -1704,8 +2461,17 @@ const getSellerWebsiteDetailsById = async (sellerId, identifier) => {
         }
     }
 
-    if (secondaryListing && parentWebsite) {
-        return formatSellerUnifiedWebsite(secondaryListing, parentWebsite);
+    if (secondaryListing) {
+        if (!parentWebsite) {
+            throw ApiError(404, 'Parent website for this listing is no longer available');
+        }
+
+        return {
+            ...formatSellerUnifiedWebsite(secondaryListing, parentWebsite),
+            listingId: secondaryListing._id,
+            offerSource: 'LISTING',
+            canEditDomainDetails: false
+        };
     }
 
     throw ApiError(404, 'Website listing not found');
@@ -1763,7 +2529,6 @@ const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath
             categories: resolvedCategoryGroups,
             languages: normalizedLanguages,
 
-            // Commercial Details & Pitch
             price: validatedData.price,
             contentWritingPrice: validatedData.contentWritingPrice ?? 0,
             linkInsertionPrice: validatedData.linkInsertionPrice ?? null,
@@ -1773,17 +2538,14 @@ const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath
             samplePostUrl: validatedData.samplePostUrl ?? null,
             description: validatedData.description ?? null,
 
-            // In-House & Landing Page Showcase Flags + Cloudinary Image
             thumbnail: thumbnailUrl,
             isInhouse: true,
             showOnLandingPage: validatedData.showOnLandingPage ?? false,
 
-            // Restricted Niche Acceptance Flags
             allowAdult: validatedData.allowAdult ?? false,
             allowGambling: validatedData.allowGambling ?? false,
             allowCasinoBetting: validatedData.allowCasinoBetting ?? false,
 
-            // SEO Metrics & Traffic
             mozDA: validatedData.mozDA ?? null,
             ahrefsDR: validatedData.ahrefsDR ?? null,
             semrushAS: validatedData.semrushAS ?? null,
@@ -1795,7 +2557,6 @@ const createInhouseWebsiteByAdmin = async (adminId, validatedData, localFilePath
             domainAge: validatedData.domainAge ?? null,
             totalDeals: validatedData.totalDeals ?? 0,
 
-            // Directly Verified & Active on Creation
             isVerified: true,
             verifiedAt: new Date(),
             status: 'ACTIVE'
@@ -1885,21 +2646,26 @@ const updateInhouseWebsiteByAdmin = async (identifier, updateData, localFilePath
         throw ApiError(404, 'In-house website not found');
     }
 
-    const { countries, languages, categories, ...cleanUpdateData } = updateData;
+    const { countries, languages, categories, ...rawRest } = updateData;
+    const cleanUpdateData = stripUndefinedFields(rawRest);
+
+    if (!localFilePath && Object.keys(cleanUpdateData).length === 0) {
+        throw ApiError(400, 'At least one field or thumbnail image is required to update');
+    }
 
     try {
-        if (categories) {
+        if (categories !== undefined) {
             cleanUpdateData.categories = await validateAndNormalizeCategoryGroups(categories);
         }
 
-        if (countries) {
+        if (countries !== undefined) {
             const resolvedCountries = await validateAndNormalizeCountries(countries);
             cleanUpdateData.country = resolvedCountries.country;
             cleanUpdateData.otherCountries = resolvedCountries.otherCountries;
             cleanUpdateData.otherCountriesCount = resolvedCountries.otherCountriesCount;
         }
 
-        if (languages) {
+        if (languages !== undefined) {
             cleanUpdateData.languages = await validateAndNormalizeLanguages(languages);
         }
     } catch (err) {
@@ -1919,12 +2685,28 @@ const updateInhouseWebsiteByAdmin = async (identifier, updateData, localFilePath
     }
 
     const oldThumbnailUrl = existingWebsite.thumbnail;
+    const wasSponsored = Boolean(existingWebsite.isSponsored);
+
+    if (cleanUpdateData.status === 'ACTIVE') {
+        cleanUpdateData.isVerified = true;
+        if (!existingWebsite.verifiedAt) {
+            cleanUpdateData.verifiedAt = new Date();
+        }
+    } else if (cleanUpdateData.status === 'SUSPENDED') {
+        cleanUpdateData.isVerified = false;
+        cleanUpdateData.isSponsored = false;
+        cleanUpdateData.sponsoredOrder = null;
+    }
 
     try {
         Object.assign(existingWebsite, cleanUpdateData);
         await existingWebsite.save();
 
-        if (newThumbnailUrl && oldThumbnailUrl) {
+        if (wasSponsored && cleanUpdateData.status === 'SUSPENDED') {
+            await normalizeDomainOfferOrders(existingWebsite._id);
+        }
+
+        if (newThumbnailUrl && oldThumbnailUrl && newThumbnailUrl !== oldThumbnailUrl) {
             await deleteFromCloudinary(oldThumbnailUrl);
         }
 
@@ -2138,6 +2920,11 @@ module.exports = {
     getAdminWebsiteById,
     reviewAndVerifyWebsite,
     getPublicWebsiteDetailsById,
+    requestWebsitePlacement,
+    getAdminWebsitePlacementRequests,
+    reviewWebsitePlacementRequest,
+    getAdminWebsiteManageDetails,
+    updateAdminWebsiteOffersRanking,
     updateSellerWebsiteById,
     getSellerWebsiteDetailsById,
     createInhouseWebsiteByAdmin,

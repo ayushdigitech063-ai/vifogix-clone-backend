@@ -47,13 +47,20 @@ const deduplicatePreserveOrder = (arr) => {
     return unique;
 };
 
-// Reusable Helper: Convert empty string "" automatically into null
-const optionalNullableString = z
-    .string()
-    .trim()
-    .optional()
-    .nullable()
-    .transform((val) => (val && val.length > 0 ? val : null));
+// Reusable Helper: Convert empty string "" into null, keep undefined untouched on PATCH, and coerce numbers to string
+const optionalNullableString = z.preprocess(
+    (val) => (typeof val === 'number' ? String(val) : val),
+    z
+        .string()
+        .trim()
+        .nullable()
+        .optional()
+        .transform((val) => {
+            if (val === undefined) return undefined;
+            if (val === null) return null;
+            return val.length > 0 ? val : null;
+        })
+);
 
 // Reusable Helper: Parse query string booleans ('true' / 'false') safely
 const optionalBooleanQuery = z.preprocess((val) => {
@@ -583,7 +590,7 @@ const getSubCategoriesQuerySchema = z.object({
     })
 });
 
-// 9. Seller: Update Website Schema (Supports Multiple Categories & Optional SubCategories + Multiple Countries/Languages)
+// 9. Seller: Update Website Schema (All Editable Commercial, Category, Country, Language & SEO Metrics Fields)
 const updateWebsiteSchema = z.object({
     params: z.object({
         slug: z
@@ -592,7 +599,7 @@ const updateWebsiteSchema = z.object({
             .toLowerCase()
             .min(3, 'Invalid website slug')
             .max(150, 'Website slug is too long')
-            .regex(/^[a-z0-9.-]+$/, 'Invalid website slug format')
+            .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
     }),
     body: z
         .object({
@@ -631,7 +638,10 @@ const updateWebsiteSchema = z.object({
                 .max(20000, 'Price cannot exceed $20,000')
                 .optional(),
             contentWritingPrice: z.coerce
-                .number({ error: 'Content writing price must be a number' })
+                .number({
+                    error: 'Content writing price must be a number',
+                    invalid_type_error: 'Content writing price must be a number'
+                })
                 .nonnegative('Content writing price cannot be negative')
                 .optional(),
             linkInsertionPrice: z
@@ -639,7 +649,10 @@ const updateWebsiteSchema = z.object({
                 .optional()
                 .transform((val) => (val === '' ? null : val)),
             turnaroundDays: z.coerce
-                .number({ error: 'Turnaround days must be a number' })
+                .number({
+                    error: 'Turnaround days must be a number',
+                    invalid_type_error: 'Turnaround days must be a number'
+                })
                 .int('Turnaround days must be a whole number')
                 .min(1, 'Turnaround days must be at least 1 day')
                 .max(30, 'Turnaround days cannot exceed 30 days')
@@ -676,7 +689,52 @@ const updateWebsiteSchema = z.object({
             // Restricted Niche Acceptance Flags
             allowAdult: z.boolean().optional(),
             allowGambling: z.boolean().optional(),
-            allowCasinoBetting: z.boolean().optional()
+            allowCasinoBetting: z.boolean().optional(),
+
+            // SEO Authority Scores (DR | DA | AS)
+            mozDA: z.preprocess(
+                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Moz DA must be a number', invalid_type_error: 'Moz DA must be a number' })
+                    .int('Moz DA must be an integer')
+                    .min(0, 'Moz DA cannot be less than 0')
+                    .max(100, 'Moz DA cannot exceed 100')
+                    .nullable()
+                    .optional()
+            ),
+            ahrefsDR: z.preprocess(
+                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Ahrefs DR must be a number', invalid_type_error: 'Ahrefs DR must be a number' })
+                    .int('Ahrefs DR must be an integer')
+                    .min(0, 'Ahrefs DR cannot be less than 0')
+                    .max(100, 'Ahrefs DR cannot exceed 100')
+                    .nullable()
+                    .optional()
+            ),
+            semrushAS: z.preprocess(
+                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Semrush AS must be a number', invalid_type_error: 'Semrush AS must be a number' })
+                    .int('Semrush AS must be an integer')
+                    .min(0, 'Semrush AS cannot be less than 0')
+                    .max(100, 'Semrush AS cannot exceed 100')
+                    .nullable()
+                    .optional()
+            ),
+
+            // Traffic, Backlinks, Domain Age & Deals
+            monthlyTraffic: optionalNullableString,
+            semrushTraffic: optionalNullableString,
+            ahrefsTraffic: optionalNullableString,
+            followedBacklinks: optionalNullableString,
+            noFollowedBacklinks: optionalNullableString,
+            domainAge: optionalNullableString,
+            totalDeals: z.coerce
+                .number()
+                .int()
+                .min(0, 'Total deals cannot be negative')
+                .optional()
         })
         .strict()
         .refine((data) => Object.keys(data).length > 0, {
@@ -811,7 +869,7 @@ const adminCreateInhouseWebsiteSchema = z.object({
         .strict()
 });
 
-// 11. Admin: Update In-House Website Schema (Supports updating details, showOnLandingPage, and thumbnail image)
+// 11. Admin: Update In-House Website Schema (Supports multipart/form-data & JSON, updating details, showOnLandingPage, and thumbnail image)
 const adminUpdateInhouseWebsiteSchema = z.object({
     params: z.object({
         slug: z
@@ -844,32 +902,51 @@ const adminUpdateInhouseWebsiteSchema = z.object({
             ).optional(),
 
             // Commercial Details & Pitch
-            price: z.coerce
-                .number()
-                .min(5, 'Price must be at least $5')
-                .max(20000, 'Price cannot exceed $20,000')
-                .optional(),
-            contentWritingPrice: z.coerce
-                .number()
-                .nonnegative('Content writing price cannot be negative')
-                .optional(),
-            linkInsertionPrice: z.preprocess(
-                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
-                z.number().nonnegative('Link insertion price cannot be negative').nullable().optional()
+            price: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Price must be a valid number', invalid_type_error: 'Price must be a valid number' })
+                    .min(5, 'Price must be at least $5')
+                    .max(20000, 'Price cannot exceed $20,000')
+                    .optional()
             ),
-            turnaroundDays: z.coerce
-                .number()
-                .int('Turnaround days must be a whole number')
-                .min(1, 'Turnaround days must be at least 1 day')
-                .max(30, 'Turnaround days cannot exceed 30 days')
-                .optional(),
-            maxLinksAllowed: z.coerce
-                .number()
-                .int()
-                .min(1, 'Minimum 1 link must be allowed')
-                .max(5, 'Maximum 5 links are allowed')
-                .optional(),
-            linkType: z.enum(['DoFollow', 'NoFollow']).optional(),
+            contentWritingPrice: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Content writing price must be a number', invalid_type_error: 'Content writing price must be a number' })
+                    .nonnegative('Content writing price cannot be negative')
+                    .optional()
+            ),
+            linkInsertionPrice: z.preprocess(
+                (val) => (val === '' || val === null ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Link insertion price must be a number', invalid_type_error: 'Link insertion price must be a number' })
+                    .nonnegative('Link insertion price cannot be negative')
+                    .nullable()
+                    .optional()
+            ),
+            turnaroundDays: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Turnaround days must be a number', invalid_type_error: 'Turnaround days must be a number' })
+                    .int('Turnaround days must be a whole number')
+                    .min(1, 'Turnaround days must be at least 1 day')
+                    .max(30, 'Turnaround days cannot exceed 30 days')
+                    .optional()
+            ),
+            maxLinksAllowed: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : Number(val)),
+                z
+                    .number()
+                    .int()
+                    .min(1, 'Minimum 1 link must be allowed')
+                    .max(5, 'Maximum 5 links are allowed')
+                    .optional()
+            ),
+            linkType: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : String(val).trim()),
+                z.enum(['DoFollow', 'NoFollow']).optional()
+            ),
             samplePostUrl: z
                 .string()
                 .trim()
@@ -877,7 +954,10 @@ const adminUpdateInhouseWebsiteSchema = z.object({
                 .optional()
                 .nullable()
                 .or(z.literal(''))
-                .transform((val) => (val === '' ? null : val)),
+                .transform((val) => {
+                    if (val === undefined) return undefined;
+                    return val === '' ? null : val;
+                }),
             description: z
                 .string()
                 .trim()
@@ -885,11 +965,14 @@ const adminUpdateInhouseWebsiteSchema = z.object({
                 .optional()
                 .nullable()
                 .or(z.literal(''))
-                .transform((val) => (val === '' ? null : val)),
+                .transform((val) => {
+                    if (val === undefined) return undefined;
+                    return val === '' ? null : val;
+                }),
 
             // In-House Landing Page Toggle & Optional Thumbnail URL
             showOnLandingPage: formDataBoolean,
-            thumbnail: optionalNullableString.optional(),
+            thumbnail: optionalNullableString,
 
             // Restricted Niche Acceptance Flags
             allowAdult: formDataBoolean,
@@ -898,24 +981,45 @@ const adminUpdateInhouseWebsiteSchema = z.object({
 
             // SEO Authority Scores & Traffic Metrics
             mozDA: z.preprocess(
-                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
-                z.number().int().min(0).max(100).nullable().optional()
+                (val) => (val === '' || val === null ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Moz DA must be a number', invalid_type_error: 'Moz DA must be a number' })
+                    .int('Moz DA must be an integer')
+                    .min(0)
+                    .max(100)
+                    .nullable()
+                    .optional()
             ),
             ahrefsDR: z.preprocess(
-                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
-                z.number().int().min(0).max(100).nullable().optional()
+                (val) => (val === '' || val === null ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Ahrefs DR must be a number', invalid_type_error: 'Ahrefs DR must be a number' })
+                    .int('Ahrefs DR must be an integer')
+                    .min(0)
+                    .max(100)
+                    .nullable()
+                    .optional()
             ),
             semrushAS: z.preprocess(
-                (val) => (val === '' ? null : val === undefined ? undefined : Number(val)),
-                z.number().int().min(0).max(100).nullable().optional()
+                (val) => (val === '' || val === null ? null : val === undefined ? undefined : Number(val)),
+                z
+                    .number({ error: 'Semrush AS must be a number', invalid_type_error: 'Semrush AS must be a number' })
+                    .int('Semrush AS must be an integer')
+                    .min(0)
+                    .max(100)
+                    .nullable()
+                    .optional()
             ),
-            monthlyTraffic: optionalNullableString.optional(),
-            semrushTraffic: optionalNullableString.optional(),
-            ahrefsTraffic: optionalNullableString.optional(),
-            followedBacklinks: optionalNullableString.optional(),
-            noFollowedBacklinks: optionalNullableString.optional(),
-            domainAge: optionalNullableString.optional(),
-            totalDeals: z.coerce.number().int().min(0).optional()
+            monthlyTraffic: optionalNullableString,
+            semrushTraffic: optionalNullableString,
+            ahrefsTraffic: optionalNullableString,
+            followedBacklinks: optionalNullableString,
+            noFollowedBacklinks: optionalNullableString,
+            domainAge: optionalNullableString,
+            totalDeals: z.preprocess(
+                (val) => (val === '' || val === undefined ? undefined : Number(val)),
+                z.number().int().min(0).optional()
+            )
         })
         .strict()
 });
@@ -937,6 +1041,107 @@ const publicInhouseQuerySchema = z.object({
     })
 });
 
+// ============================================================================
+// PUBLIC PAGINATED TOP SELLERS, SELLER PLACEMENT REQUEST & ADMIN RANKING SCHEMAS
+// ============================================================================
+
+const objectIdRegex = /^[0-9a-fA-F]{24}$/;
+
+// 13. Public Website Details Query Schema (Pagination for Left-Side "Top Sellers" List)
+const publicWebsiteDetailsQuerySchema = z.object({
+    params: z.object({
+        slug: z
+            .string({ error: 'Website slug is required', required_error: 'Website slug is required' })
+            .trim()
+            .toLowerCase()
+            .min(3, 'Invalid website slug')
+            .max(150, 'Website slug is too long')
+            .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
+    }),
+    query: z.object({
+        page: z.coerce.number().int().min(1).optional().default(1),
+        limit: z.coerce.number().int().min(1).max(50).optional().default(10)
+    })
+});
+
+// 14. Seller: Request Sponsored or Top Sellers Placement
+const sellerPlacementRequestSchema = z.object({
+    params: z.object({
+        slug: z
+            .string({ error: 'Website slug is required', required_error: 'Website slug is required' })
+            .trim()
+            .toLowerCase()
+            .min(3, 'Invalid website slug')
+            .max(150, 'Website slug is too long')
+            .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
+    }),
+    body: z.object({
+        requestType: z.enum(['SPONSORED', 'TOP_SELLERS'], {
+            error: 'Request type must be either SPONSORED or TOP_SELLERS',
+            required_error: 'Request type is required'
+        }),
+        sellerNote: optionalNullableString
+    })
+});
+
+// 15. Admin: List Placement Requests Query Schema
+const adminPlacementRequestsQuerySchema = z.object({
+    query: z.object({
+        page: z.coerce.number().int().min(1).optional().default(1),
+        limit: z.coerce.number().int().min(1).max(100).optional().default(10),
+        status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+        requestType: z.enum(['SPONSORED', 'TOP_SELLERS']).optional(),
+        search: z.string().trim().toLowerCase().optional()
+    })
+});
+
+// 16. Admin: Approve / Reject Seller Placement Request
+const adminReviewPlacementRequestSchema = z.object({
+    params: z.object({
+        offerId: z.string().regex(objectIdRegex, 'Invalid Offer ID format')
+    }),
+    body: z.object({
+        action: z.enum(['APPROVE', 'REJECT'], {
+            error: 'Action must be APPROVE or REJECT',
+            required_error: 'Action is required'
+        }),
+        slotOrOrder: z.coerce.number().int().min(1).optional(),
+        adminNote: optionalNullableString
+    })
+});
+
+// 17. Admin: Bulk Update Website Offers Ranking (Sponsored Max 3 + Top Sellers displayOrder + Visibility)
+const adminUpdateWebsiteOffersRankingSchema = z.object({
+    params: z.object({
+        slug: z
+            .string({ error: 'Website slug is required', required_error: 'Website slug is required' })
+            .trim()
+            .toLowerCase()
+            .min(3, 'Invalid website slug')
+            .max(150, 'Website slug is too long')
+            .regex(/^[a-z0-9.-]+$|^[0-9a-fA-F]{24}$/, 'Invalid website slug format')
+    }),
+    body: z.object({
+        offers: z
+            .array(
+                z.object({
+                    offerId: z.string().regex(objectIdRegex, 'Invalid Offer ID format'),
+                    isSponsored: z.boolean().optional(),
+                    sponsoredOrder: z.coerce.number().int().min(1).max(3).nullable().optional(),
+                    displayOrder: z.coerce.number().int().min(1).nullable().optional(),
+                    isOfferVisible: z.boolean().optional(),
+                    status: z.enum(['PENDING_VERIFICATION', 'ACTIVE', 'REJECTED', 'SUSPENDED']).optional(),
+                    price: z.coerce.number().min(5).max(20000).optional(),
+                    contentWritingPrice: z.coerce.number().nonnegative().optional(),
+                    linkInsertionPrice: z.coerce.number().nonnegative().nullable().optional(),
+                    turnaroundDays: z.coerce.number().int().min(1).max(30).optional(),
+                    adminReviewNotes: optionalNullableString
+                })
+            )
+            .min(1, 'At least 1 offer update is required')
+    })
+});
+
 module.exports = {
     addWebsiteSchema,
     checkDomainQuerySchema,
@@ -950,5 +1155,10 @@ module.exports = {
     websiteSlugParamSchema,
     adminCreateInhouseWebsiteSchema,
     adminUpdateInhouseWebsiteSchema,
-    publicInhouseQuerySchema
+    publicInhouseQuerySchema,
+    publicWebsiteDetailsQuerySchema,
+    sellerPlacementRequestSchema,
+    adminPlacementRequestsQuerySchema,
+    adminReviewPlacementRequestSchema,
+    adminUpdateWebsiteOffersRankingSchema
 };

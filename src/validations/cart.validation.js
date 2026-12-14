@@ -2,16 +2,20 @@ const { z } = require('zod');
 
 const objectIdRegex = /^[0-9a-fA-F]{24}$/;
 
-
 const addToCartSchema = z.object({
     body: z.object({
         websiteId: z
             .string({ error: 'Website ID is required', required_error: 'Website ID is required' })
             .regex(objectIdRegex, 'Invalid Website ID format'),
+        listingId: z
+            .string()
+            .regex(objectIdRegex, 'Invalid Listing ID format')
+            .nullable()
+            .optional()
+            .default(null),
         quantity: z.coerce.number().int().min(1).max(10).optional().default(1)
     })
 });
-
 
 const updateCartItemSchema = z.object({
     params: z.object({
@@ -25,7 +29,6 @@ const updateCartItemSchema = z.object({
             .max(10, 'Maximum 10 allowed')
     })
 });
-
 
 const cartItemParamSchema = z.object({
     params: z.object({

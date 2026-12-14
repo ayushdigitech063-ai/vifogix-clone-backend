@@ -7,7 +7,8 @@ const {
     uploadBulkCsvListings,
     getMyListings,
     updateMyListing,
-    getMyWebsiteDetails
+    getMyWebsiteDetails,
+    submitWebsitePlacementRequest
 } = require('../controllers/seller/website.controller');
 
 const {
@@ -60,7 +61,8 @@ const {
     checkDomainQuerySchema,
     listWebsitesQuerySchema,
     updateWebsiteSchema,
-    websiteSlugParamSchema
+    websiteSlugParamSchema,
+    sellerPlacementRequestSchema
 } = require('../validations/website.validation');
 
 // Dynamic Approved Categories & SubCategories (Same purane URLs, ab DB-driven)
@@ -89,6 +91,11 @@ router.post('/websites/bulk-csv', uploadCsv.single('file'), uploadBulkCsvListing
 router.get('/websites', validate(listWebsitesQuerySchema), getMyListings);
 router.patch('/websites/:slug', validate(updateWebsiteSchema), updateMyListing);
 router.get('/websites/:slug', validate(websiteSlugParamSchema), getMyWebsiteDetails);
+router.post(
+    '/websites/:slug/placement-request',
+    validate(sellerPlacementRequestSchema),
+    submitWebsitePlacementRequest
+);
 
 // Press Release Management (Seller Only - Slug Based)
 router.post('/press-releases', validate(createPressReleaseSchema), addPressRelease);
@@ -106,6 +113,5 @@ router.post(
 router.get('/listings', validate(listMyWebsiteListingsQuerySchema), getMyWebsiteListings);
 router.get('/listings/:listingId', validate(websiteListingIdParamSchema), getMyWebsiteListingById);
 router.patch('/listings/:listingId', validate(updateWebsiteListingSchema), updateMyWebsiteListing);
-
 
 module.exports = router;

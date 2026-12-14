@@ -12,6 +12,11 @@ const {
     getAdminWebsiteById,
     reviewAndVerifyWebsite,
     getPublicWebsiteDetailsById,
+    requestWebsitePlacement,
+    getAdminWebsitePlacementRequests,
+    reviewWebsitePlacementRequest,
+    getAdminWebsiteManageDetails,
+    updateAdminWebsiteOffersRanking,
     updateSellerWebsiteById,
     getSellerWebsiteDetailsById,
     createInhouseWebsiteByAdmin,
@@ -46,7 +51,6 @@ const getSubCategoriesByCategory = asyncHandler(async (req, res) => {
     });
 });
 
-// 1. Live Check Domain Info (Validated by checkDomainQuerySchema)
 const checkDomainStats = asyncHandler(async (req, res) => {
     const stats = await getDomainRegistrationHistory(req.query.domain);
 
@@ -142,7 +146,6 @@ const getAllWebsitesForAdmin = asyncHandler(async (req, res) => {
     });
 });
 
-// 7. Admin: Get Single Website Details by Slug
 const getWebsiteDetailsForAdmin = asyncHandler(async (req, res) => {
     const website = await getAdminWebsiteById(req.params.slug || req.params.websiteId);
 
@@ -154,7 +157,6 @@ const getWebsiteDetailsForAdmin = asyncHandler(async (req, res) => {
     });
 });
 
-// 8. Admin: Verify / Review Website by Slug
 const updateWebsiteVerificationStatus = asyncHandler(async (req, res) => {
     const updatedWebsite = await reviewAndVerifyWebsite(
         req.params.slug || req.params.websiteId,
@@ -170,13 +172,87 @@ const updateWebsiteVerificationStatus = asyncHandler(async (req, res) => {
 });
 
 const getPublicWebsiteDetails = asyncHandler(async (req, res) => {
-    const website = await getPublicWebsiteDetailsById(req.params.slug || req.params.websiteId);
+    const website = await getPublicWebsiteDetailsById(
+        req.params.slug || req.params.websiteId,
+        req.query
+    );
 
     return res.status(200).json({
         success: true,
         statusCode: 200,
         message: 'Website details fetched successfully',
         data: { website }
+    });
+});
+
+// Seller: Request Sponsored or Top Buyers Placement
+const submitWebsitePlacementRequest = asyncHandler(async (req, res) => {
+    if (!req.user?._id) {
+        throw ApiError(401, 'Unauthorized seller access');
+    }
+
+    const result = await requestWebsitePlacement(
+        req.user._id,
+        req.params.slug || req.params.websiteId,
+        req.body
+    );
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: `Placement request (${req.body.requestType}) submitted for Admin approval`,
+        data: result
+    });
+});
+
+// Admin: Get All Seller Placement Requests
+const getWebsitePlacementRequestsForAdmin = asyncHandler(async (req, res) => {
+    const data = await getAdminWebsitePlacementRequests(req.query);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Placement requests fetched successfully',
+        data
+    });
+});
+
+// Admin: Approve / Reject Seller Placement Request
+const handleReviewWebsitePlacementRequest = asyncHandler(async (req, res) => {
+    const result = await reviewWebsitePlacementRequest(req.params.offerId, req.body);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: `Placement request ${req.body.action === 'APPROVE' ? 'approved' : 'rejected'} successfully`,
+        data: result
+    });
+});
+
+// Admin Master Control: Get Website Details + All Sellers & Placement States
+const getWebsiteManageDetailsForAdmin = asyncHandler(async (req, res) => {
+    const data = await getAdminWebsiteManageDetails(req.params.slug || req.params.websiteId);
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Website details and all seller offers fetched successfully',
+        data
+    });
+});
+
+// Admin Master Control: Update Sponsored (Max 3), Display Order, Visibility & Offer Status
+const updateWebsiteOffersRanking = asyncHandler(async (req, res) => {
+    const data = await updateAdminWebsiteOffersRanking(
+        req.params.slug || req.params.websiteId,
+        req.body
+    );
+
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Website sellers ranking and placement updated successfully',
+        data
     });
 });
 
@@ -281,6 +357,7 @@ const deleteInhouseWebsite = asyncHandler(async (req, res) => {
         data: {}
     });
 });
+
 const getPublicSellerProfile = asyncHandler(async (req, res) => {
     const data = await getPublicSellerProfileBySlug(req.params.slug, req.query);
 
@@ -305,6 +382,11 @@ module.exports = {
     getWebsiteDetailsForAdmin,
     updateWebsiteVerificationStatus,
     getPublicWebsiteDetails,
+    submitWebsitePlacementRequest,
+    getWebsitePlacementRequestsForAdmin,
+    handleReviewWebsitePlacementRequest,
+    getWebsiteManageDetailsForAdmin,
+    updateWebsiteOffersRanking,
     updateMyListing,
     getMyWebsiteDetails,
     createInhouseWebsite,

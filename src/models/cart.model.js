@@ -7,6 +7,17 @@ const cartItemSchema = new mongoose.Schema(
             ref: 'Website',
             required: true
         },
+        // null = First/Master Website seller offer | ObjectId = Competing WebsiteListing seller offer
+        listingId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'WebsiteListing',
+            default: null
+        },
+        sellerId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            required: true
+        },
         quantity: {
             type: Number,
             default: 1,

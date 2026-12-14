@@ -6,7 +6,7 @@ const objectIdSchema = z
     .trim()
     .regex(/^[0-9a-fA-F]{24}$/, 'Invalid MongoDB ObjectId format');
 
-// Reusable Helper: Deduplicated SubCategories array (case-insensitive duplicate removal)
+// Reusable Helper: Deduplicated SubCategories array (minimum 1 required when adding subcategories)
 const subCategoriesArraySchema = z
     .array(
         z
@@ -34,6 +34,34 @@ const subCategoriesArraySchema = z
         return unique;
     });
 
+// Reusable Helper: Optional SubCategories array (0 or more subcategories allowed when creating/requesting a new category)
+const optionalSubCategoriesArraySchema = z
+    .array(
+        z
+            .string({ invalid_type_error: 'Subcategory name must be a string' })
+            .trim()
+            .min(2, 'Subcategory name must be at least 2 characters long')
+            .max(80, 'Subcategory name cannot exceed 80 characters'),
+        {
+            invalid_type_error: 'Subcategories must be an array of strings'
+        }
+    )
+    .max(50, 'Cannot add more than 50 subcategories at once')
+    .optional()
+    .default([])
+    .transform((arr) => {
+        const seen = new Set();
+        const unique = [];
+        for (const item of arr) {
+            const key = item.toLowerCase();
+            if (!seen.has(key)) {
+                seen.add(key);
+                unique.push(item);
+            }
+        }
+        return unique;
+    });
+
 // Reusable Helper: Optional Review Notes
 const optionalNotesSchema = z
     .string()
@@ -44,7 +72,7 @@ const optionalNotesSchema = z
     .transform((val) => (val && val.length > 0 ? val : null));
 
 // ============================================================================
-// 1. ADMIN: Create New Category + SubCategories (Auto-Approved)
+// 1. ADMIN: Create New Category + Optional SubCategories (Auto-Approved)
 // ============================================================================
 const adminCreateCategorySchema = z.object({
     body: z
@@ -54,7 +82,7 @@ const adminCreateCategorySchema = z.object({
                 .trim()
                 .min(2, 'Category name must be at least 2 characters long')
                 .max(80, 'Category name cannot exceed 80 characters'),
-            subCategories: subCategoriesArraySchema,
+            subCategories: optionalSubCategoriesArraySchema,
             isActive: z.boolean().optional().default(true)
         })
         .strict()
@@ -99,10 +127,6 @@ const adminUpdateCategorySchema = z.object({
 
 // ============================================================================
 // 4. ADMIN: Review Seller-Requested Category & SubCategories
-//    Supports:
-//    - Scenario 1: Direct Reject (status: 'REJECTED')
-//    - Scenario 2: Approve All (status: 'APPROVED', approveAllSubCategories: true)
-//    - Scenario 3: Selective Approve + Auto-Discard Rest (status: 'APPROVED', approvedSubCategoryIds: [...])
 // ============================================================================
 const adminReviewCategorySchema = z.object({
     params: z.object({
@@ -164,7 +188,7 @@ const adminReviewSubCategorySchema = z.object({
 });
 
 // ============================================================================
-// 6. SELLER: Request New Category + SubCategories OR New SubCategories in Existing Category
+// 6. SELLER: Request New Category + Optional SubCategories OR New SubCategories in Existing Category
 // ============================================================================
 const sellerRequestCategorySchema = z.object({
     body: z
@@ -176,7 +200,7 @@ const sellerRequestCategorySchema = z.object({
                 .min(2, 'Category name must be at least 2 characters long')
                 .max(80, 'Category name cannot exceed 80 characters')
                 .optional(),
-            subCategories: subCategoriesArraySchema
+            subCategories: optionalSubCategoriesArraySchema
         })
         .strict()
         .superRefine((data, ctx) => {
@@ -192,6 +216,13 @@ const sellerRequestCategorySchema = z.object({
                     code: z.ZodIssueCode.custom,
                     path: ['categoryName'],
                     message: 'Provide either categoryId (for existing category) or categoryName (for new category), not both'
+                });
+            }
+            if (data.categoryId && (!data.subCategories || data.subCategories.length === 0)) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['subCategories'],
+                    message: 'At least 1 subcategory is required when requesting subcategories inside an existing category'
                 });
             }
         })
